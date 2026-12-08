@@ -86,6 +86,8 @@ module.exports = async function route({ path, method, query, body, user, db, fil
     }
     m = path.match(/^\/specs\/tasks\/(\d+)\/half$/);
     if (m && method === 'POST') return specs.setHalf(db, userId, Number(m[1]), data);
+    m = path.match(/^\/specs\/tasks\/(\d+)\/values$/);
+    if (m && method === 'POST') return specs.setValues(db, userId, Number(m[1]), data);
     if (path === '/works/options' && method === 'GET') return works.options(db, query);
     if (path === '/works' && method === 'POST') return works.createWorks(db, userId, data);
     m = path.match(/^\/works\/(\d+)$/);

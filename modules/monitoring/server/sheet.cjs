@@ -3,6 +3,7 @@
 
 const { studentResult, GENTLE_SCALE, GENTLE_CHANGES_MARK } = require('./lib/calc.cjs');
 const { commonSectionName } = require('./lib/compare.cjs');
+const { scoreError } = require('./lib/values.cjs');
 
 // Виды работ, где над клетками названия разделов по-русски, как в ФИПИ.
 const RUSSIAN_SECTION_TYPES = ['ege_mock'];
@@ -70,8 +71,9 @@ async function structure(db, work, groupId) {
     [versionId, work.id],
   )).rows;
   const tasks = (await db.query(
-    `SELECT t.id, t.part_id, t.sort, t.section, t.level, l.name AS level_name, t.title, t.max_points, t.focus,
-            EXISTS (SELECT 1 FROM monitoring.half_point_tasks h WHERE h.task_id = t.id) AS half
+    `SELECT t.id, t.part_id, t.sort, t.section, t.level, l.name AS level_name, t.title, t.max_points, t.focus, t.blank_label,
+            EXISTS (SELECT 1 FROM monitoring.half_point_tasks h WHERE h.task_id = t.id) AS half,
+            EXISTS (SELECT 1 FROM monitoring.zero_or_max_tasks z WHERE z.task_id = t.id) AS zero_or_max
      FROM monitoring.spec_tasks t LEFT JOIN monitoring.levels l ON l.code = t.level
      WHERE t.version_id = $1 ORDER BY t.sort`,
     [versionId],
@@ -286,12 +288,9 @@ async function saveSheet(db, userId, caps, workId, data) {
       const task = tasks.get(Number(c.task_id));
       if (!task) { errors.push('Задание не из этой работы'); continue; }
       const score = c.score === null || c.score === '' ? null : Number(c.score);
-      // Половина балла только в заданиях, отмеченных data_admin (monitoring.half_point_tasks).
-      const step = task.half ? 2 : 1;
-      if (score !== null && (!Number.isFinite(score) || !Number.isInteger(score * step) || score < 0 || score > task.max_points)) {
-        errors.push(task.half ? `Балл должен быть от 0 до ${task.max_points} с шагом 0,5` : `Балл должен быть целым числом от 0 до ${task.max_points}`);
-        continue;
-      }
+      // Допустимые значения задания: целые, шаг 0,5 (half_point_tasks) или только 0 и максимум (zero_or_max_tasks).
+      const wrong = scoreError(task, score);
+      if (wrong) { errors.push(wrong); continue; }
       const absentElsewhere = foreignAbsent.get(`${studentId}:${task.part_id}`);
       if (absentElsewhere) { conflicts.push({ student_id: studentId, key: `t${task.id}`, group_id: absentElsewhere }); touched.add(studentId); continue; }
       const r = await writeScore(db, a.work, groupId, userId, studentId, task.id, score);

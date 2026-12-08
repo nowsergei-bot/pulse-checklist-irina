@@ -1,9 +1,17 @@
 // Спецификации и схемы баллов: только data_admin (проверка в routes.cjs).
 // Лист «Спецификация» разбирается в браузере, сервер заново проверяет ячейки.
 
-const { parseSpecSheet, matchFrame, frameRowsFromTasks, splitParts } = require('./lib/spec.cjs');
+const { parseSpecSheet, matchFrame, frameRowsFromTasks, splitParts, FIRST_ROW, LAST_ROW, ROW_COLUMNS } = require('./lib/spec.cjs');
 
-const CELL = /^(C[3-6]|[B-F](9|1\d|2[0-8]))$/;
+// Ячейки шаблона: C3-C6 и строки заданий B9:H108.
+const CELL = /^(C[3-6]|([B-H])(\d{1,3}))$/;
+const templateCell = (address) => {
+  const m = address.match(CELL);
+  if (!m) return false;
+  if (!m[2]) return true;
+  const row = Number(m[3]);
+  return ROW_COLUMNS.includes(m[2]) && row >= FIRST_ROW && row <= LAST_ROW;
+};
 const MAX_FILE = 3 * 1024 * 1024;
 
 const bad = (message, status = 400) => ({ status, body: { error: 'bad_request', message } });
@@ -13,7 +21,7 @@ function cellReader(cells) {
   const safe = {};
   if (cells && typeof cells === 'object') {
     for (const [address, value] of Object.entries(cells)) {
-      if (CELL.test(address) && (typeof value === 'string' || typeof value === 'number')) safe[address] = String(value).slice(0, 500);
+      if (templateCell(address) && (typeof value === 'string' || typeof value === 'number')) safe[address] = String(value).slice(0, 500);
     }
   }
   return (address) => safe[address];
@@ -141,7 +149,7 @@ async function saveSpec(db, files, user, userId, data) {
     : (await db.query('INSERT INTO monitoring.specs (type_id, title, created_by) VALUES ($1, $2, $3) RETURNING id', [a.type.id, title, userId])).rows[0].id;
 
   const partOf = (t) => (a.type.code === 'module' && t.section === 'Writing' ? 'writing' : 'test');
-  const tasks = a.parsed.tasks.map((t, i) => ({ part_code: partOf(t), sort: i + 1, section: t.section, level: t.level, title: t.title, max_points: t.max_points, focus: t.focus }));
+  const tasks = a.parsed.tasks.map((t, i) => ({ part_code: partOf(t), sort: i + 1, section: t.section, level: t.level, title: t.title, max_points: t.max_points, focus: t.focus, blank_label: t.blank_label || null, values: t.values || 'int' }));
   try {
     const r = await db.query(
       `WITH v AS (
@@ -153,14 +161,28 @@ async function saveSpec(db, files, user, userId, data) {
          SELECT v.id, x.code, x.name, x.sort FROM v, json_to_recordset($7::json) AS x(code text, name text, sort integer)
          RETURNING id, code
        ), t AS (
-         INSERT INTO monitoring.spec_tasks (version_id, part_id, sort, section, level, title, max_points, focus)
-         SELECT v.id, p.id, x.sort, x.section, x.level, x.title, x.max_points, x.focus
-         FROM v, json_to_recordset($8::json) AS x(part_code text, sort integer, section text, level text, title text, max_points integer, focus text)
+         INSERT INTO monitoring.spec_tasks (version_id, part_id, sort, section, level, title, max_points, focus, blank_label)
+         SELECT v.id, p.id, x.sort, x.section, x.level, x.title, x.max_points, x.focus, x.blank_label
+         FROM v, json_to_recordset($8::json) AS x(part_code text, sort integer, section text, level text, title text, max_points integer, focus text, blank_label text)
          JOIN p ON p.code = x.part_code
        )
        SELECT id, version FROM v`,
       [specId, a.match.frame.id, a.parsed.max_points, a.parsed.class_hint, fileId, userId, JSON.stringify(a.parts), JSON.stringify(tasks)],
     );
+    // Допустимые значения из столбца G: отметки «можно 0,5» и «только 0 или максимум» у заданий черновика.
+    const versionId = r.rows[0].id;
+    const ruled = tasks.filter(t => t.values !== 'int').map(t => ({ sort: t.sort, values: t.values }));
+    if (ruled.length) {
+      const name = await userName(db, userId);
+      for (const [table, rule] of [['half_point_tasks', 'half'], ['zero_or_max_tasks', 'zero_or_max']]) {
+        await db.query(
+          `INSERT INTO monitoring.${table} (task_id, updated_by, updated_by_name)
+           SELECT t.id, $3, $4 FROM monitoring.spec_tasks t JOIN json_to_recordset($2::json) AS x(sort integer, values text) ON x.sort = t.sort
+           WHERE t.version_id = $1 AND x.values = $5`,
+          [versionId, JSON.stringify(ruled), userId, name, rule],
+        );
+      }
+    }
     return { status: 200, body: { spec_id: specId, version: r.rows[0] } };
   } catch (e) {
     if (e.code === '23505') return bad('Версию уже сохранили одновременно с вами, обновите страницу', 409);
@@ -195,8 +217,9 @@ async function listSpecs(db) {
 
 async function versionTasks(db, versionId) {
   const r = await db.query(
-    `SELECT t.id, t.sort, p.name AS part, t.section, t.level, t.title, t.max_points, t.focus,
-            EXISTS (SELECT 1 FROM monitoring.half_point_tasks h WHERE h.task_id = t.id) AS half
+    `SELECT t.id, t.sort, p.name AS part, t.section, t.level, t.title, t.max_points, t.focus, t.blank_label,
+            EXISTS (SELECT 1 FROM monitoring.half_point_tasks h WHERE h.task_id = t.id) AS half,
+            EXISTS (SELECT 1 FROM monitoring.zero_or_max_tasks z WHERE z.task_id = t.id) AS zero_or_max
      FROM monitoring.spec_tasks t JOIN monitoring.spec_parts p ON p.id = t.part_id
      WHERE t.version_id = $1 ORDER BY t.sort`,
     [versionId],
@@ -211,6 +234,8 @@ async function setHalf(db, userId, taskId, data) {
   const task = (await db.query('SELECT id FROM monitoring.spec_tasks WHERE id = $1', [taskId])).rows[0];
   if (!task) return bad('Задание не найдено', 404);
   if (data.half) {
+    // У задания либо «0,5», либо «только 0 или максимум» (миграция 017).
+    await db.query('DELETE FROM monitoring.zero_or_max_tasks WHERE task_id = $1', [taskId]);
     const named = await db.query('SELECT full_name FROM pulse_read.users WHERE id = $1 AND full_name IS NOT NULL LIMIT 1', [userId]);
     await db.query(
       `INSERT INTO monitoring.half_point_tasks (task_id, updated_by, updated_by_name) VALUES ($1, $2, $3)
@@ -223,6 +248,35 @@ async function setHalf(db, userId, taskId, data) {
     await db.query('DELETE FROM monitoring.half_point_tasks WHERE task_id = $1', [taskId]);
   }
   return { status: 200, body: { ok: true, half: data.half } };
+}
+
+async function userName(db, userId) {
+  const named = await db.query('SELECT full_name FROM pulse_read.users WHERE id = $1 AND full_name IS NOT NULL LIMIT 1', [userId]);
+  return named.rows[0] ? named.rows[0].full_name : '';
+}
+
+// Допустимые значения задания (data_admin): 'int' целые от 0 до максимума, 'half' шаг 0,5, 'zero_or_max' только 0 или максимум.
+// Как и «можно 0,5», меняется и в утверждённой версии. Нельзя, если уже внесённые баллы под новое правило не подходят.
+const VALUE_RULES = ['int', 'half', 'zero_or_max'];
+async function setValues(db, userId, taskId, data) {
+  const rule = data && data.values;
+  if (!VALUE_RULES.includes(rule)) return bad('Выберите допустимые значения');
+  const task = (await db.query('SELECT id, max_points FROM monitoring.spec_tasks WHERE id = $1', [taskId])).rows[0];
+  if (!task) return bad('Задание не найдено', 404);
+  const max = Number(task.max_points);
+  if (rule === 'zero_or_max' && max < 2) return bad('«Только 0 или максимум» нужно в заданиях от 2 баллов. В задании на 1 балл и так 0 или 1.');
+  const wrong = rule === 'half' ? 'false'
+    : rule === 'int' ? 'score <> trunc(score)'
+    : 'score <> 0 AND score <> $2';
+  const used = (await db.query(`SELECT count(*)::int AS n FROM monitoring.task_scores WHERE task_id = $1 AND score IS NOT NULL AND (${wrong}) AND $2::float8 IS NOT NULL`, [taskId, max])).rows[0].n;
+  if (used) return bad(`Уже внесено баллов, которые не подходят: ${used}. Сначала исправьте их.`);
+  const name = await userName(db, userId);
+  await db.query('DELETE FROM monitoring.half_point_tasks WHERE task_id = $1', [taskId]);
+  await db.query('DELETE FROM monitoring.zero_or_max_tasks WHERE task_id = $1', [taskId]);
+  if (rule !== 'int') {
+    await db.query(`INSERT INTO monitoring.${rule === 'half' ? 'half_point_tasks' : 'zero_or_max_tasks'} (task_id, updated_by, updated_by_name) VALUES ($1, $2, $3)`, [taskId, userId, name]);
+  }
+  return { status: 200, body: { ok: true, values: rule } };
 }
 
 async function approveVersion(db, userId, versionId) {
@@ -241,4 +295,4 @@ async function deleteDraft(db, versionId) {
   return { status: 200, body: { ok: true } };
 }
 
-module.exports = { preview, createFrame, saveSpec, listSpecs, versionTasks, setHalf, approveVersion, deleteDraft, cellReader };
+module.exports = { preview, createFrame, saveSpec, listSpecs, versionTasks, setHalf, setValues, approveVersion, deleteDraft, cellReader };

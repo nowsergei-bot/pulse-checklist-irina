@@ -450,6 +450,13 @@ a.mon-btn {
   background-position: right 0.7rem center;
   cursor: pointer;
 }
+.mon-select--sm {
+  width: auto;
+  min-width: 9.5rem;
+  padding-top: 0.25rem;
+  padding-bottom: 0.25rem;
+  font-size: 0.85rem;
+}
 .mon-input:disabled {
   background-color: rgba(26, 21, 18, 0.04);
   color: var(--mon-muted);
@@ -876,6 +883,39 @@ a.mon-btn {
 .mon-sheet__task-title {
   white-space: nowrap;
   font-size: 0.75rem;
+  font-weight: 400;
+  color: #8a8079;
+}
+/* Компактная таблица (40-50 заданий по 1 баллу): узкие клетки, номер задания крупнее, уровень в общей шапке. */
+.mon-sheet__table--compact .mon-sheet__task {
+  min-width: 2.3rem;
+  vertical-align: bottom;
+}
+.mon-sheet__task-num {
+  font-weight: 600;
+  color: #3d342e;
+}
+.mon-sheet__table--compact .mon-sheet__input {
+  width: 2.1rem;
+  font-size: 1rem;
+}
+.mon-sheet__table--compact .mon-sheet__blank {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  max-width: 2.9rem;
+  margin: 0 auto;
+  font-size: 0.62rem;
+  line-height: 1.15;
+}
+.mon-sheet__table--compact .mon-sheet__section {
+  font-size: 0.8rem;
+  white-space: nowrap;
+}
+/* Номер в бланке теста (Модуль 2: Ex 6, 3): мелкая подсказка под сквозным номером, в расчётах не участвует. */
+.mon-sheet__blank {
+  display: block;
+  white-space: nowrap;
+  font-size: 0.66rem;
   font-weight: 400;
   color: #8a8079;
 }

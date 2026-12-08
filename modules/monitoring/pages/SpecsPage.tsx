@@ -7,7 +7,8 @@ type Type = { id: number; code: string; name: string };
 type Version = { id: number; version: number; status: 'draft' | 'approved'; max_points: number; frame_name: string; tasks: number; works: number };
 type Spec = { id: number; title: string; type_name: string; versions: Version[] };
 type SpecsData = { types: Type[]; specs: Spec[] };
-type Task = { id?: number; half?: boolean; sort?: number; row?: number; part: string; section: string; level: string; title: string; max_points: number; focus: string | null };
+type Values = 'int' | 'half' | 'zero_or_max';
+type Task = { id?: number; half?: boolean; zero_or_max?: boolean; values?: Values; blank_label?: string | null; sort?: number; row?: number; part: string; section: string; level: string; title: string; max_points: number; focus: string | null };
 type Preview = {
   spec_title: string; class_hint: string | null; dates: { writing: string | null; test: string | null };
   tasks: Task[]; max_points: number; errors: string[];
@@ -22,27 +23,42 @@ function formatDate(value: string | null) {
   return `${d}.${m}.${y}`;
 }
 
-export function TasksTable({ tasks, total, onHalf, busy }: { tasks: Task[]; total?: number; onHalf?: (task: Task, half: boolean) => void; busy?: number | null }) {
+// Допустимые значения задания: из файла (столбец G) или отметок в базе.
+const valuesOf = (t: Task): Values => t.values || (t.zero_or_max ? 'zero_or_max' : t.half ? 'half' : 'int');
+const valuesLabel = (t: Task, v: Values) => (v === 'zero_or_max' ? `только 0 или ${t.max_points}` : v === 'half' ? 'шаг 0,5' : `целые 0-${t.max_points}`);
+
+export function TasksTable({ tasks, total, onValues, busy }: { tasks: Task[]; total?: number; onValues?: (task: Task, values: Values) => void; busy?: number | null }) {
+  const blank = tasks.some(t => t.blank_label);
   return (
     <table className="mon-table mon-tasks">
       <thead>
-        <tr><th>№</th><th>Часть</th><th>Раздел</th><th>Уровень</th><th>Задание</th><th className="mon-num">Баллы</th><th>Фокус</th>{onHalf ? <th title="Можно вносить половину балла">Можно 0,5</th> : null}</tr>
+        <tr>
+          <th>№</th><th>Часть</th><th>Раздел</th><th>Уровень</th><th>Задание</th>{blank ? <th>В бланке</th> : null}<th className="mon-num">Баллы</th><th>Фокус</th>
+          <th title="Какие баллы можно вносить. Меняется и в утверждённой версии.">Значения</th>
+        </tr>
       </thead>
       <tbody>
-        {tasks.map((t, i) => (
-          <tr key={i}>
-            <td className="mon-muted">{i + 1}</td><td>{t.part}</td><td>{t.section}</td><td>{LEVEL_NAMES[t.level] || t.level}</td>
-            <td>{t.title}</td><td className="mon-num">{t.max_points}</td><td className="mon-muted">{t.focus || ''}</td>
-            {onHalf ? (
+        {tasks.map((t, i) => {
+          const v = valuesOf(t);
+          return (
+            <tr key={i}>
+              <td className="mon-muted">{i + 1}</td><td>{t.part}</td><td>{t.section}</td><td>{LEVEL_NAMES[t.level] || t.level}</td>
+              <td>{t.title}</td>{blank ? <td className="mon-muted">{t.blank_label || ''}</td> : null}<td className="mon-num">{t.max_points}</td><td className="mon-muted">{t.focus || ''}</td>
               <td>
-                <input type="checkbox" checked={Boolean(t.half)} disabled={busy === t.id} onChange={e => onHalf(t, e.target.checked)} aria-label={`Можно вносить 0,5: ${t.title}`} />
+                {onValues && t.id ? (
+                  <select className="mon-input mon-select mon-select--sm" value={v} disabled={busy === t.id} onChange={e => onValues(t, e.target.value as Values)} aria-label={`Допустимые значения: ${t.title}`}>
+                    <option value="int">{valuesLabel(t, 'int')}</option>
+                    <option value="half">{valuesLabel(t, 'half')}</option>
+                    {t.max_points > 1 || v === 'zero_or_max' ? <option value="zero_or_max">{valuesLabel(t, 'zero_or_max')}</option> : null}
+                  </select>
+                ) : <span className={v === 'int' ? 'mon-muted' : undefined}>{valuesLabel(t, v)}</span>}
               </td>
-            ) : null}
-          </tr>
-        ))}
+            </tr>
+          );
+        })}
       </tbody>
       {total !== undefined ? (
-        <tfoot><tr><td colSpan={5}>Итого</td><td className="mon-num">{total}</td><td />{onHalf ? <td /> : null}</tr></tfoot>
+        <tfoot><tr><td colSpan={blank ? 6 : 5}>Итого</td><td className="mon-num">{total}</td><td colSpan={2} /></tr></tfoot>
       ) : null}
     </table>
   );
@@ -203,13 +219,13 @@ export default function SpecsPage() {
   const [busy, setBusy] = useState(false);
   const [halfBusy, setHalfBusy] = useState<number | null>(null);
 
-  // Половина балла: отметка у задания, меняется и в утверждённой версии.
-  async function setHalf(task: Task, half: boolean) {
+  // Допустимые значения задания (целые, шаг 0,5, только 0 или максимум): меняются и в утверждённой версии.
+  async function setValues(task: Task, values: Values) {
     if (!task.id) return;
     setHalfBusy(task.id); setMessage('');
     try {
-      await api(`/specs/tasks/${task.id}/half`, { method: 'POST', body: { half } });
-      setMessage(half ? `«${task.title}»: можно вносить 0,5` : `«${task.title}»: только целые баллы`);
+      await api(`/specs/tasks/${task.id}/values`, { method: 'POST', body: { values } });
+      setMessage(`«${task.title}»: ${valuesLabel(task, values)}`);
       tasks.reload();
     } catch (e) { setMessage((e as Error).message); } finally { setHalfBusy(null); }
   }
@@ -230,7 +246,7 @@ export default function SpecsPage() {
   return (
     <div>
       <div className="mon-toolbar">
-        <p className="mon-note mon-hint">Утверждённую версию изменить нельзя: правка создаёт новую версию. Работы создаются только по утверждённым версиям. Отметку «можно 0,5» у задания можно менять и в утверждённой версии.</p>
+        <p className="mon-note mon-hint">Утверждённую версию изменить нельзя: правка создаёт новую версию. Работы создаются только по утверждённым версиям. Допустимые значения задания (целые, шаг 0,5, только 0 или максимум) можно менять и в утверждённой версии.</p>
         {!uploading ? <button type="button" className="mon-btn mon-btn--primary" onClick={() => { setUploading(true); setMessage(''); }}>Загрузить из Excel</button> : null}
       </div>
       {uploading && data ? <Upload types={data.types} onClose={() => setUploading(false)} onSaved={text => { setUploading(false); setMessage(text); reload(); }} /> : null}
@@ -267,7 +283,7 @@ export default function SpecsPage() {
             </tbody>
           </table>
           {spec.versions.some(v => v.id === open) ? (
-            tasks.data ? <TasksTable tasks={tasks.data.tasks} total={tasks.data.tasks.reduce((s, t) => s + t.max_points, 0)} onHalf={setHalf} busy={halfBusy} /> : <p className="mon-note">Загружаем задания…</p>
+            tasks.data ? <TasksTable tasks={tasks.data.tasks} total={tasks.data.tasks.reduce((s, t) => s + t.max_points, 0)} onValues={setValues} busy={halfBusy} /> : <p className="mon-note">Загружаем задания…</p>
           ) : null}
         </section>
       ))}

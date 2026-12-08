@@ -154,7 +154,7 @@ test('пробный ЕГЭ в базе и на экране ввода', { skip
       ],
     });
     assert.equal(r.status, 200);
-    assert.deepEqual(r.body.errors, ['Балл должен быть целым числом от 0 до 14', 'Балл должен быть целым числом от 0 до 2']);
+    assert.deepEqual(r.body.errors, ['Задание 38: целое число от 0 до 14', 'Задание 1: целое число от 0 до 2']);
     const res = (id) => r.body.students.find(s => s.id === id).result;
     assert.deepEqual(res(1), { total: 62, percent: 100, complete: true, missing: 0, state: 'полная работа' });
     assert.deepEqual(res(2), { total: 40, percent: 65, complete: true, missing: 0, state: 'полная работа' });

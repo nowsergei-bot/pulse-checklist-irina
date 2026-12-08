@@ -1,10 +1,14 @@
 // Разбор листа «Спецификация» Excel-шаблона и подбор схемы баллов.
 
 const SECTIONS = ['Listening', 'Reading', 'Grammar', 'Vocabulary', 'Writing', 'Speaking'];
+// Разделы можно писать и по-русски (как в таблицах кафедры).
+const RUSSIAN_SECTIONS = { 'аудирование': 'Listening', 'чтение': 'Reading', 'грамматика': 'Grammar', 'лексика': 'Vocabulary', 'письмо': 'Writing', 'говорение': 'Speaking' };
 const LEVELS = { 'базовый': 'basic', 'повышенный': 'advanced' };
 const LEVEL_NAMES = { basic: 'базовый', advanced: 'повышенный' };
 const FIRST_ROW = 9;
-const LAST_ROW = 28;
+// Строки заданий B9:H108 (до 100 заданий; до Модуля 2 было 20 строк, B9:F28).
+const LAST_ROW = 108;
+const ROW_COLUMNS = 'BCDEFGH';
 
 function cellText(value) {
   if (value === null || value === undefined) return '';
@@ -27,7 +31,29 @@ function cellDate(value) {
 }
 
 function sectionCode(text) {
-  return SECTIONS.find(s => s.toLowerCase() === text.toLowerCase()) || null;
+  return SECTIONS.find(s => s.toLowerCase() === text.toLowerCase()) || RUSSIAN_SECTIONS[text.toLowerCase()] || null;
+}
+
+// Столбец G «Допустимые значения» -> правило задания: 'int' (целые от 0 до максимума), 'half' (шаг 0,5),
+// 'zero_or_max' (только 0 или максимум). Пусто: 'int'. Возвращает null, если текст не понятен.
+// Понимает «0 / 1», «0 / 0,5 / 1», «0 / 2», «целые от 0 до 6», «целые».
+function valuesRule(text, max) {
+  const t = String(text || '').trim().toLowerCase().replace(/\s+/g, ' ');
+  if (!t) return 'int';
+  const words = t.match(/^целые(?: от 0 до (\d+))?$/);
+  if (words) return !words[1] || Number(words[1]) === max ? 'int' : null;
+  const list = t.split('/').map(x => x.trim().replace(',', '.'));
+  if (!list.every(x => /^\d+(\.\d+)?$/.test(x))) return null;
+  const values = [...new Set(list.map(Number))].sort((a, b) => a - b);
+  const same = (step) => {
+    const need = [];
+    for (let v = 0; v <= max + 1e-9; v += step) need.push(Math.round(v * 2) / 2);
+    return need.length === values.length && need.every((v, i) => v === values[i]);
+  };
+  if (same(1)) return 'int';
+  if (same(0.5)) return 'half';
+  if (values.length === 2 && values[0] === 0 && values[1] === max) return 'zero_or_max';
+  return null;
 }
 
 // sheet: функция (адрес ячейки) -> значение, например ws.getCell(a).value из exceljs.
@@ -37,7 +63,10 @@ function parseSpecSheet(cell) {
   if (!title) errors.push('Не указана работа (C3)');
   const tasks = [];
   for (let row = FIRST_ROW; row <= LAST_ROW; row += 1) {
-    const raw = { section: cellText(cell(`B${row}`)), level: cellText(cell(`C${row}`)), title: cellText(cell(`D${row}`)), points: cellText(cell(`E${row}`)), focus: cellText(cell(`F${row}`)) };
+    const raw = {
+      section: cellText(cell(`B${row}`)), level: cellText(cell(`C${row}`)), title: cellText(cell(`D${row}`)), points: cellText(cell(`E${row}`)),
+      focus: cellText(cell(`F${row}`)), values: cellText(cell(`G${row}`)), blank: cellText(cell(`H${row}`)),
+    };
     const filled = [raw.section, raw.level, raw.title, raw.points].filter(Boolean).length;
     if (!filled) continue;
     if (filled < 4) { errors.push(`Строка ${row}: дополните раздел, уровень, задание и баллы`); continue; }
@@ -47,9 +76,10 @@ function parseSpecSheet(cell) {
     if (!section) errors.push(`Строка ${row}: раздел «${raw.section}» не из справочника`);
     if (!level) errors.push(`Строка ${row}: уровень «${raw.level}» не из справочника`);
     if (!Number.isInteger(points) || points < 1) errors.push(`Строка ${row}: балл должен быть целым числом от 1`);
-    if (section === 'Writing' && level === 'advanced') errors.push(`Строка ${row}: у Writing только базовый уровень`);
-    if (section && level && Number.isInteger(points) && points >= 1) {
-      tasks.push({ row, section, level, title: raw.title, max_points: points, focus: raw.focus || null });
+    const values = Number.isInteger(points) && points >= 1 ? valuesRule(raw.values, points) : 'int';
+    if (!values) errors.push(`Строка ${row}: допустимые значения «${raw.values}» не подходят. Можно: целые от 0 до ${points}, шаг 0,5 или только 0 и ${points}`);
+    if (section && level && values && Number.isInteger(points) && points >= 1) {
+      tasks.push({ row, section, level, title: raw.title, max_points: points, focus: raw.focus || null, values, blank_label: raw.blank || null });
     }
   }
   if (!tasks.length && !errors.some(e => e.startsWith('Строка'))) errors.push('Нет ни одного задания');
@@ -119,4 +149,4 @@ function splitParts(tasks, typeCode = 'module') {
   return parts.map((p, i) => ({ ...p, sort: i + 1 }));
 }
 
-module.exports = { parseSpecSheet, matchFrame, frameRowsFromTasks, splitParts, cellText };
+module.exports = { parseSpecSheet, matchFrame, frameRowsFromTasks, splitParts, cellText, valuesRule, FIRST_ROW, LAST_ROW, ROW_COLUMNS };

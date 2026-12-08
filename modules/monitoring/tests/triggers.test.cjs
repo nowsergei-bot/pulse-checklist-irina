@@ -65,7 +65,7 @@ test('триггеры миграции 003', { skip: !url && 'нет MONITORING
   const insertScore = (task, score) => db.query('INSERT INTO monitoring.task_scores (work_id, task_id, student_id, group_id, score, updated_by) VALUES ($1, $2, 1, 1, $3, 1)', [work.id, task, score]);
 
   await t.test('балл больше максимума задания отклоняется', async () => {
-    await assert.rejects(insertScore(v1.task, 11), /Балл 11 больше максимума задания \(10\)/);
+    await assert.rejects(insertScore(v1.task, 11), /балл 11 больше максимума задания \(10\)/);
   });
 
   await t.test('задание из другой версии спецификации отклоняется', async () => {

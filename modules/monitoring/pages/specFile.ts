@@ -1,11 +1,11 @@
-// Чтение листа «Спецификация» в браузере: только ячейки шаблона C3-C6 и B9:F28.
+// Чтение листа «Спецификация» в браузере: только ячейки шаблона C3-C6 и B9:H108 (до 100 заданий).
 // Сервер повторяет все проверки по этим ячейкам.
 
 const SHEET = 'Спецификация';
 
 function addresses(): string[] {
   const list = ['C3', 'C4', 'C5', 'C6'];
-  for (let row = 9; row <= 28; row += 1) for (const col of 'BCDEF') list.push(`${col}${row}`);
+  for (let row = 9; row <= 108; row += 1) for (const col of 'BCDEFGH') list.push(`${col}${row}`);
   return list;
 }
 

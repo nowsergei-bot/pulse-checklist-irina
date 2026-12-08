@@ -6,7 +6,7 @@ import Dialog from './Dialog';
 import { GroupName, STATUS_NAMES, versionLabel } from './labels';
 
 type Part = { id: number; code: string; name: string; held_on: string | null };
-type Task = { id: number; part_id: number; sort: number; section: string; section_label?: string; level: string; level_name: string | null; title: string; max_points: number; focus?: string | null; half?: boolean };
+type Task = { id: number; part_id: number; sort: number; section: string; section_label?: string; level: string; level_name: string | null; title: string; max_points: number; focus?: string | null; half?: boolean; zero_or_max?: boolean; blank_label?: string | null };
 type Student = {
   id: number; full_name: string; result: Result; gentle?: boolean;
   scores: Record<string, number | null>; absent: Record<string, boolean>; foreign: Record<string, string>;
@@ -40,6 +40,10 @@ const SAVE_TEXT: Record<SaveState, string> = {
 
 // Название из спецификации часто повторяет раздел и уровень («Listening: базовый»); тогда оно только в подсказке.
 const norm = (v: string) => v.toLowerCase().replace(/[^a-zа-яё0-9]+/g, ' ').trim();
+// Допустимые значения задания (как server/lib/values.cjs): целые, шаг 0,5 или только 0 и максимум.
+const taskName = (t: Task) => (/^задани/i.test(t.title.trim()) ? t.title.trim() : /^\d+\s*-\s*\d+$/.test(t.title.trim()) ? `Задания ${t.title.trim()}` : `Задание ${t.title.trim()}`);
+const valuesText = (t: Task) => (t.zero_or_max ? `только 0 или ${t.max_points}` : t.half ? `от 0 до ${t.max_points}, шаг 0,5` : `целое число от 0 до ${t.max_points}`);
+
 const sameTitle = (t: Task) => norm(t.title) === norm(`${t.section} ${t.level_name || t.level}`);
 
 // «у 1 ученика», «у 2 учеников», «у 21 ученика».
@@ -55,10 +59,13 @@ function splitName(full: string) {
 
 // Подряд идущие задания одного раздела: название раздела над их столбцами.
 // У пробного ЕГЭ сервер присылает section_label (раздел ФИПИ): грамматика и лексика одной шапкой.
-function bySection(list: Task[]) {
+// Много заданий по одному баллу (Модуль 2: 40-50 заданий): компактная таблица, уровень в общей шапке над группой заданий.
+const COMPACT_FROM = 21;
+
+function bySection(list: Task[], compact = false) {
   const out: { section: string; tasks: Task[] }[] = [];
   for (const t of list) {
-    const label = t.section_label || t.section;
+    const label = compact ? `${t.section_label || t.section}, ${String(t.level_name || t.level).toLowerCase()}` : t.section_label || t.section;
     const last = out[out.length - 1];
     if (last && last.section === label) last.tasks.push(t);
     else out.push({ section: label, tasks: [t] });
@@ -286,7 +293,8 @@ export default function SheetPage({ base, workId, groupId }: { base: string; wor
   const doneStudents = students.filter(s => results.get(s.id)?.complete);
   const blockAvg = (t: Task) => (doneStudents.length ? doneStudents.reduce((a, s) => a + (scoreOf(s, t) || 0), 0) / doneStudents.length : null);
   // Первое задание каждого раздела, кроме первого в части: тонкая линия между разделами.
-  const sectionStart = new Set(parts.flatMap(p => bySection(partTasks(p)).slice(1).map(g => g.tasks[0].id)));
+  const compact = tasks.length >= COMPACT_FROM;
+  const sectionStart = new Set(parts.flatMap(p => bySection(partTasks(p), compact).slice(1).map(g => g.tasks[0].id)));
   // Кнопки щадящего режима и полный подзаголовок видит только data_admin (переключение доступно только ему).
   const admin = gentle.can_change;
   let col = 0;
@@ -340,7 +348,7 @@ export default function SheetPage({ base, workId, groupId }: { base: string; wor
                     value={bad ? bad.text : value === null ? '' : decimal(value)}
                     disabled={!rowEditable || isAbsent}
                     readOnly={Boolean(foreign)}
-                    title={foreign ? `Внесено в другой группе: ${foreign}` : `${t.title}: от 0 до ${t.max_points}${t.half ? ', можно 0,5' : ''}`}
+                    title={foreign ? `Внесено в другой группе: ${foreign}` : `${taskName(t)}${t.blank_label ? ` (в бланке ${t.blank_label})` : ''}: ${valuesText(t)}`}
                     aria-label={`${s.full_name}, ${t.title}, из ${t.max_points}`}
                     aria-invalid={bad ? true : undefined}
                     onFocus={e => e.target.select()}
@@ -351,10 +359,13 @@ export default function SheetPage({ base, workId, groupId }: { base: string; wor
                       const v = e.target.value.trim();
                       if (v === '') { setWrong(null); change(`${s.id}:t${t.id}`, { student_id: s.id, task_id: t.id, score: null }); return; }
                       // В задании с отметкой «можно 0,5» допускается половина балла: 1,5 или 1.5.
+                      // «Только 0 или максимум»: например, 0 или 2 в заданиях 11 класса на 2 балла.
                       const ok = t.half ? /^\d+([.,][05])?$/.test(v) : /^\d+$/.test(v);
-                      if (!ok) { setWrong({ cell, text: e.target.value, message: t.half ? `от 0 до ${t.max_points}, шаг 0,5` : `целое число от 0 до ${t.max_points}` }); return; }
                       const num = Number(v.replace(',', '.'));
-                      if (num > t.max_points) { setWrong({ cell, text: v, message: `максимум ${t.max_points}` }); return; }
+                      if (!ok || num > t.max_points || (t.zero_or_max && num !== 0 && num !== t.max_points)) {
+                        setWrong({ cell, text: e.target.value, message: `${taskName(t)}: ${valuesText(t)}` });
+                        return;
+                      }
                       setWrong(null);
                       change(`${s.id}:t${t.id}`, { student_id: s.id, task_id: t.id, score: num });
                     }}
@@ -488,7 +499,7 @@ export default function SheetPage({ base, workId, groupId }: { base: string; wor
 
       {!students.length && !left.length ? <p className="mon-note">В группе нет учеников</p> : (
         <div className="mon-sheet__wrap">
-          <table className="mon-table mon-sheet__table">
+          <table className={`mon-table mon-sheet__table${compact ? ' mon-sheet__table--compact' : ''}`}>
             <thead>
               <tr>
                 <th rowSpan={3} className="mon-sheet__name mon-sheet__corner">Ученик</th>
@@ -502,7 +513,7 @@ export default function SheetPage({ base, workId, groupId }: { base: string; wor
               <tr>
                 {parts.map(p => [
                   <th key={`a${p.id}`} rowSpan={2} className="mon-sheet__absent mon-sheet__part-start" title="Отсутствовал">Отс.</th>,
-                  ...bySection(partTasks(p)).map((g, i) => (
+                  ...bySection(partTasks(p), compact).map((g, i) => (
                     <th key={`${p.id}-${i}`} colSpan={g.tasks.length} className="mon-sheet__section">{g.section}</th>
                   )),
                 ])}
@@ -512,11 +523,13 @@ export default function SheetPage({ base, workId, groupId }: { base: string; wor
               </tr>
               <tr>
                 {parts.map(p => partTasks(p).map(t => (
-                  <th key={t.id} className={`mon-sheet__task${sectionStart.has(t.id) ? ' is-sec-start' : ''}`} title={t.focus && t.section_label ? `${t.title}: ${t.focus}` : t.title}>
-                    <span className="mon-sheet__level">{t.level_name || t.level}</span>
-                    {sameTitle(t) ? null : <span className="mon-sheet__task-title">{t.title}</span>}
-                    <span className="mon-sheet__max">из {t.max_points}</span>
-                    {t.half ? <span className="mon-sheet__half">шаг 0,5</span> : null}
+                  <th key={t.id} className={`mon-sheet__task${sectionStart.has(t.id) ? ' is-sec-start' : ''}`} title={t.focus && t.section_label ? `${t.title}: ${t.focus}` : t.blank_label ? `${taskName(t)}, в бланке ${t.blank_label}` : t.title}>
+                    {compact ? null : <span className="mon-sheet__level">{t.level_name || t.level}</span>}
+                    {sameTitle(t) ? null : <span className={compact ? 'mon-sheet__task-num' : 'mon-sheet__task-title'}>{t.title}</span>}
+                    {t.blank_label ? <span className="mon-sheet__blank" title="Номер в бланке теста">{t.blank_label}</span> : null}
+                    {compact && t.max_points === 1 ? null : <span className="mon-sheet__max">из {t.max_points}</span>}
+                    {t.half ? <span className="mon-sheet__half">{compact ? '0,5' : 'шаг 0,5'}</span> : null}
+                    {t.zero_or_max ? <span className="mon-sheet__half">0 или {t.max_points}</span> : null}
                   </th>
                 )))}
               </tr>

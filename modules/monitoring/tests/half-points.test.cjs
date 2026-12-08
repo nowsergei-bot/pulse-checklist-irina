@@ -67,7 +67,7 @@ test('половина балла в отмеченном задании', { ski
 
   await t.test('без отметки только целые: и сервер, и база', async () => {
     const r = await save([{ student_id: 1, task_id: grammar, score: 2.5 }]);
-    assert.deepEqual(r.body.errors, ['Балл должен быть целым числом от 0 до 10']);
+    assert.deepEqual(r.body.errors, ['Задания 26-35: целое число от 0 до 10']);
     await assert.rejects(
       db.query('INSERT INTO monitoring.task_scores (work_id, task_id, student_id, group_id, score, updated_by) VALUES ($1, $2, 1, 1, 2.5, 1)', [work.id, grammar]),
       /только целый/,
@@ -101,9 +101,9 @@ test('половина балла в отмеченном задании', { ski
   });
 
   await t.test('шаг только 0,5, не больше максимума, в других заданиях целые', async () => {
-    assert.deepEqual((await save([{ student_id: 2, task_id: grammar, score: 7.3 }])).body.errors, ['Балл должен быть от 0 до 10 с шагом 0,5']);
-    assert.deepEqual((await save([{ student_id: 2, task_id: grammar, score: 10.5 }])).body.errors, ['Балл должен быть от 0 до 10 с шагом 0,5']);
-    assert.deepEqual((await save([{ student_id: 2, task_id: tasks[0].id, score: 0.5 }])).body.errors, ['Балл должен быть целым числом от 0 до 10']);
+    assert.deepEqual((await save([{ student_id: 2, task_id: grammar, score: 7.3 }])).body.errors, ['Задания 26-35: от 0 до 10 с шагом 0,5']);
+    assert.deepEqual((await save([{ student_id: 2, task_id: grammar, score: 10.5 }])).body.errors, ['Задания 26-35: от 0 до 10 с шагом 0,5']);
+    assert.deepEqual((await save([{ student_id: 2, task_id: tasks[0].id, score: 0.5 }])).body.errors, ['Задания 1-10: целое число от 0 до 10']);
     assert.deepEqual((await save([{ student_id: 2, task_id: grammar, score: 0.5 }])).body.errors, []);
   });
 

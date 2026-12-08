@@ -111,7 +111,7 @@ test('ввод баллов по группе', { skip: !url && 'нет MONITORI
         { student_id: 7, task_id: tasks[2].id, score: 1 },
       ],
     });
-    assert.deepEqual(r.body.errors, ['Балл должен быть целым числом от 0 до 10', 'Ученик не из этой группы']);
+    assert.deepEqual(r.body.errors, ['Задание Listening: basic: целое число от 0 до 10', 'Ученик не из этой группы']);
     const row = await one('SELECT score FROM monitoring.task_scores WHERE work_id = $1 AND student_id = 2 AND task_id = $2', [work.id, tasks[2].id]);
     assert.equal(row.score, 8);
   });
