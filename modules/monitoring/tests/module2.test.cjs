@@ -128,16 +128,19 @@ test('Модуль 2 в базе', { skip: !url && 'нет MONITORING_TEST_DATAB
     assert.equal(spec10.tasks.find(x => x.title === '32').blank_label, null);
   });
 
-  const work = async (parallel, versionId, groups) => {
+  // 9 класс без отметки (правка Иры 08.12, миграция 018): «Шкала отметок: без отметки».
+  const work = async (parallel, versionId, groups, noMark = false) => {
     const r = await call(1, '/works', 'POST', {}, {
-      type_id: type.id, title: 'Модуль 2', academic_year_id: 1, parallels: [parallel], spec_version_id: versionId, scale_id: scale.id,
+      type_id: type.id, title: 'Модуль 2', academic_year_id: 1, parallels: [parallel], spec_version_id: versionId,
+      scale_id: noMark ? null : scale.id, no_mark: noMark,
       status: 'open', groups, dates: { test: '2026-12-10', writing: '2026-12-09' },
     });
     assert.equal(r.status, 200, JSON.stringify(r.body));
     return r.body.created[0];
   };
   const w8 = await work(8, spec8.id, [1]);
-  const w9 = await work(9, spec9.id, [2]);
+  assert.equal((await call(1, '/works', 'POST', {}, { type_id: type.id, title: 'Модуль 2', academic_year_id: 1, parallels: [9], spec_version_id: spec9.id, scale_id: null, status: 'open', groups: [2] })).status, 400, 'без шкалы только явно: «без отметки»');
+  const w9 = await work(9, spec9.id, [2], true);
   const w10Body = { type_id: type.id, title: 'Модуль 2', academic_year_id: 1, spec_version_id: spec10.id, scale_id: scale.id, status: 'open', groups: [3, 4], dates: { test: '2026-12-10' } };
   const w10 = (await call(1, '/works', 'POST', {}, { ...w10Body, parallels: [10] })).body.created[0];
   const w11 = await work(11, spec11.id, [5]);
@@ -170,14 +173,15 @@ test('Модуль 2 в базе', { skip: !url && 'нет MONITORING_TEST_DATAB
     assert.deepEqual([result(full, 7).total, result(full, 7).percent, result(full, 7).mark], [50, 100, '5']);
   });
 
-  await t.test('4. 9 класс по блокам: 48 из 53 = 91 % «5», 39 = 74 % «4», 26 = 49 % «2»; больше максимума блока нельзя', async () => {
+  await t.test('4. 9 класс по блокам без отметки: 48 из 53 = 91 %, 39 = 74 %, 26 = 49 %; больше максимума блока нельзя', async () => {
     // Блоки: 4, 5, 6, 6, 7, 9, 6, 10.
     const a = await save(w9, 2, 2, spec9.tasks, [4, 5, 6, 6, 7, 9, 6, 5]);
     const b = await save(w9, 2, 3, spec9.tasks, [3, 4, 5, 5, 5, 7, 4, 6]);
     const c = await save(w9, 2, 4, spec9.tasks, [2, 3, 3, 3, 4, 5, 2, 4]);
-    for (const [r, id, want] of [[a, 2, [48, 91, '5']], [b, 3, [39, 74, '4']], [c, 4, [26, 49, '2']]]) {
+    for (const [r, id, want] of [[a, 2, [48, 91]], [b, 3, [39, 74]], [c, 4, [26, 49]]]) {
       assert.deepEqual(r.body.errors, []);
-      assert.deepEqual([result(r, id).total, result(r, id).percent, result(r, id).mark], want);
+      assert.deepEqual([result(r, id).total, result(r, id).percent], want);
+      assert.equal(result(r, id).mark, undefined, 'отметки нет');
     }
     const writing = spec9.tasks.find(x => x.section === 'Writing');
     assert.deepEqual((await save(w9, 2, 4, [writing], [11])).body.errors, ['Задание 35: целое число от 0 до 10']);
@@ -185,6 +189,16 @@ test('Модуль 2 в базе', { skip: !url && 'нет MONITORING_TEST_DATAB
     const sheet = (await call(1, `/works/${w9}/sheet`, 'GET', { group: '2' })).body;
     assert.deepEqual(sheet.parts.map(p => p.name).sort(), ['Письмо', 'Тест']);
     assert.equal(sheet.work.max_points, 53);
+    assert.equal(sheet.work.graded, false);
+    assert.equal(sheet.scale, undefined, 'шкалы на экране нет');
+    const w = (await call(1, `/works/${w9}`)).body.work;
+    assert.equal(w.scale_id, null);
+    // Если работу 9 класса уже создали со шкалой: «без отметки» ставится и при внесённых баллах, и обратно.
+    const body = { type_id: type.id, title: 'Модуль 2', academic_year_id: 1, spec_version_id: spec9.id, status: 'open', groups: [2], dates: { test: '2026-12-10' } };
+    assert.equal((await call(1, `/works/${w9}`, 'POST', {}, { ...body, scale_id: scale.id })).status, 200);
+    assert.equal((await call(1, `/works/${w9}/sheet`, 'GET', { group: '2' })).body.students.find(x => Number(x.id) === 2).result.mark, '5');
+    assert.equal((await call(1, `/works/${w9}`, 'POST', {}, { ...body, scale_id: null, no_mark: true })).status, 200);
+    assert.equal((await call(1, `/works/${w9}/sheet`, 'GET', { group: '2' })).body.students.find(x => Number(x.id) === 2).result.mark, undefined);
   });
 
   await t.test('5. группа 10 BA видит свою спецификацию, 10 А спецификацию «10»', async () => {
@@ -206,13 +220,24 @@ test('Модуль 2 в базе', { skip: !url && 'нет MONITORING_TEST_DATAB
     const d = (await call(104, '/dashboard', 'GET', { work: 'Модуль 2' })).body;
     assert.ok(d.works.some(w => w.title === 'Модуль 2'));
     assert.deepEqual([d.work.title, d.work.graded], ['Модуль 2', true]);
-    assert.deepEqual(d.low.students.map(s => s.full_name), ['Ученик 4']);
+    assert.deepEqual(d.low.students.map(s => s.full_name), [], '9 класс (26 из 53, 49 %) не в «Получили «2»»');
+    assert.equal(d.low.kind, 'two');
     assert.ok(d.columns.sections.some(c => c.key === 's:Writing'), 'колонка письма есть');
     const p8 = d.parallels.find(p => p.parallel === 8);
     const p9 = d.parallels.find(p => p.parallel === 9);
     assert.equal(p8.cells.sections['s:Writing'], undefined, 'у 8 класса письма нет: пусто, не 0');
     assert.equal(p9.cells.sections['s:Writing'], 50, '(5 + 6 + 4) из 30');
     assert.deepEqual(d.parallels.map(p => [p.parallel, p.avg_percent]), [[8, 99], [9, 71], [10, 70], [11, 100]]);
+    assert.deepEqual([p9.avg_mark, p9.quality, p9.success, p9.twos, p9.marks], [null, null, null, null, null], 'у 9 класса прочерки, не 0');
+    assert.deepEqual([p8.avg_mark, p8.marks], [5, { 5: 1, 4: 0, 3: 0, 2: 0 }], 'у 8 класса отметки на месте');
+    const g9 = d.groups.find(g => g.group_id === 2);
+    assert.deepEqual([g9.avg_percent, g9.avg_mark, g9.twos], [71, null, null]);
+    // Школа: отметки только параллелей с отметкой (8, 10, 11), процент по всем.
+    assert.equal(d.school.avg_percent, 79, '(99 + 91 + 74 + 49 + 80 + 60 + 100) / 7');
+    assert.deepEqual(d.school.marks, { 5: 2, 4: 1, 3: 1, 2: 0 });
+    const g = (await call(104, '/dashboard/group', 'GET', { work: 'Модуль 2', group: '2' })).body;
+    assert.equal(g.work.graded, false);
+    assert.deepEqual(g.students.map(x => [x.total, x.percent, x.mark]), [[48, 91, null], [39, 74, null], [26, 49, null]]);
     const dyn = (await call(104, '/progress/dynamics', 'GET', { parallel: '9', work: 'Модуль 2' })).body;
     assert.ok(dyn.points.some(p => p.title === 'Модуль 2'));
     assert.equal(dyn.work, dyn.points.find(p => p.title === 'Модуль 2').key);

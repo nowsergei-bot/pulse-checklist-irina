@@ -7,7 +7,7 @@ const { scoreError } = require('./lib/values.cjs');
 
 // Виды работ, где над клетками названия разделов по-русски, как в ФИПИ.
 const RUSSIAN_SECTION_TYPES = ['ege_mock'];
-// Работа без отметки: graded = false у вида работы (миграция 012).
+// Работа без отметки: graded = false у вида работы (миграция 012) или у работы нет шкалы (миграция 018).
 const isGraded = (work) => work.graded !== false;
 const { teacherGroupIds, groupStudents } = require('./lib/groups.cjs');
 
@@ -17,7 +17,7 @@ const bad = (message, status = 400) => ({ status, body: { error: 'bad_request', 
 async function loadWork(db, workId) {
   const r = await db.query(
     `SELECT w.id, w.title, w.parallel, w.status, w.spec_version_id, w.scale_id, s.title AS spec_title, v.version, v.max_points,
-            t.code AS type_code, t.graded
+            t.code AS type_code, t.graded AND w.scale_id IS NOT NULL AS graded
      FROM monitoring.works w
      JOIN monitoring.assessment_types t ON t.id = w.type_id
      JOIN monitoring.spec_versions v ON v.id = w.spec_version_id

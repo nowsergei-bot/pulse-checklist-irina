@@ -134,11 +134,10 @@ test('пробный ЕГЭ в базе и на экране ввода', { skip
     assert.deepEqual((await options(db, {})).body.titles_by_type, { [type.id]: 1 });
   });
 
-  await t.test('база не даёт шкалу работе без отметки и не даёт работу с отметкой без шкалы', async () => {
+  // Работа вида с отметкой без шкалы с миграции 018 допустима: «без отметки» (9 класс в «Модуле 2», tests/module2.test.cjs).
+  await t.test('база не даёт шкалу работе без отметки', async () => {
     const scale = await one('SELECT id FROM monitoring.grade_scales WHERE is_default');
     await assert.rejects(db.query('UPDATE monitoring.works SET scale_id = $2 WHERE id = $1', [workId, scale.id]), /шкала не нужна/);
-    const module = await one("SELECT id FROM monitoring.assessment_types WHERE code = 'module'");
-    await assert.rejects(db.query('UPDATE monitoring.works SET type_id = $2 WHERE id = $1', [workId, module.id]), /шкалу отметок/);
   });
 
   const allScores = (studentId, values) => values.map((score, i) => ({ student_id: studentId, task_id: tasks[i].id, score }));

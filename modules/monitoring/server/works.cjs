@@ -172,7 +172,9 @@ async function check(db, data, { parallels }) {
   const version = (await db.query("SELECT v.id FROM monitoring.spec_versions v JOIN monitoring.specs s ON s.id = v.spec_id WHERE v.id = $1 AND v.status = 'approved' AND s.type_id = $2", [Number(data.spec_version_id), type.id])).rows[0];
   if (!version) return { error: bad('Выберите утверждённую спецификацию этого вида работы') };
   // Вид работы без отметки (пробный ЕГЭ) хранится без шкалы, что бы ни пришло в запросе.
-  const scale = type.graded ? (await db.query('SELECT id FROM monitoring.grade_scales WHERE id = $1', [Number(data.scale_id)])).rows[0] : { id: null };
+  // Работа вида с отметкой может быть без отметки, только если это выбрано явно: no_mark (миграция 018, 9 класс в «Модуле 2»).
+  const scale = !type.graded || data.no_mark === true ? { id: null }
+    : (await db.query('SELECT id FROM monitoring.grade_scales WHERE id = $1', [Number(data.scale_id)])).rows[0];
   if (!scale) return { error: bad('Выберите шкалу') };
   if (!STATUSES.includes(data.status)) return { error: bad('Выберите статус') };
   const yearId = Number(data.academic_year_id);

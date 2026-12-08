@@ -50,6 +50,9 @@ function specClass(hint: string | null) {
   return m ? Number(m[0]) : null;
 }
 
+// «Шкала отметок: без отметки» (миграция 018): работа вида с отметкой считается без отметки, как пробный ЕГЭ.
+const NO_MARK = 0;
+
 export default function WorkForm({ base, workId }: { base: string; workId?: number }) {
   const navigate = useNavigate();
   const existing = useApi<{ work: Work }>(workId ? `/works/${workId}` : null);
@@ -81,7 +84,7 @@ export default function WorkForm({ base, workId }: { base: string; workId?: numb
       if (!work) return;
       if (yearId === null && work.academic_year_id !== o.year_id) { setYearId(work.academic_year_id); return; }
       setTypeId(work.type_id); setTitle(work.title); setTitleTouched(true); setParallels([work.parallel]);
-      setVersionId(work.spec_version_id); setScaleId(work.scale_id ?? o.scales.find(s => s.is_default)?.id); setDates(Object.fromEntries(Object.entries(work.dates || {}).map(([k, v]) => [k, toDisplay(v)])));
+      setVersionId(work.spec_version_id); setScaleId(work.scale_id ?? NO_MARK); setDates(Object.fromEntries(Object.entries(work.dates || {}).map(([k, v]) => [k, toDisplay(v)])));
       setGroups(work.groups.map(Number)); setStatus(work.status); setIsTest(work.is_test);
       setGroupSpecs(Object.fromEntries(Object.entries(work.group_specs || {}).map(([g, v]) => [Number(g), Number(v)])));
     } else {
@@ -160,7 +163,7 @@ export default function WorkForm({ base, workId }: { base: string; workId?: numb
     if (!iso) return;
     setBusy(true); setError('');
     const body = {
-      type_id: typeId, title, academic_year_id: yearId ?? o?.year_id, parallels, spec_version_id: versionId, scale_id: graded ? scaleId : null,
+      type_id: typeId, title, academic_year_id: yearId ?? o?.year_id, parallels, spec_version_id: versionId, scale_id: graded && scaleId !== NO_MARK ? scaleId : null, no_mark: graded && scaleId === NO_MARK,
       status, is_test: isTest, groups, dates: iso,
       ...(workId ? { group_specs: Object.fromEntries(Object.entries(groupSpecs).filter(([g]) => groups.includes(Number(g)))) } : {}),
     };
@@ -222,6 +225,7 @@ export default function WorkForm({ base, workId }: { base: string; workId?: numb
             <span className="mon-label">Шкала отметок</span>
             <select className="mon-input mon-select" value={scaleId ?? ''} onChange={e => setScaleId(Number(e.target.value))}>
               {o.scales.map(s => <option key={s.id} value={s.id}>{s.name}</option>)}
+              <option value={NO_MARK}>Без отметки: только балл и процент</option>
             </select>
           </label>
         ) : (

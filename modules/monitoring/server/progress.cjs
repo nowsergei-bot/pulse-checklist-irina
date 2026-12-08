@@ -121,7 +121,7 @@ async function placementResults(db, yearId, map) {
 // В серии по работе на параллель. Порядок по дате проведения (первая дата частей), без даты по номеру.
 async function workSeries(db, yearId) {
   const works = (await db.query(
-    `SELECT w.id, w.title, w.parallel, w.status, w.spec_version_id, w.scale_id, v.max_points, t.code AS type_code, t.graded,
+    `SELECT w.id, w.title, w.parallel, w.status, w.spec_version_id, w.scale_id, v.max_points, t.code AS type_code, t.graded AND w.scale_id IS NOT NULL AS graded,
             (SELECT min(held_on)::text FROM monitoring.work_parts wp WHERE wp.work_id = w.id) AS held_on
      FROM monitoring.works w
      JOIN monitoring.assessment_types t ON t.id = w.type_id

@@ -55,6 +55,8 @@ function summarize(records, expected, graded) {
   };
   if (!graded) return out;
   const marked = records.filter(r => MARKS.includes(String(r.mark)));
+  // Работы без отметки (9 класс в «Модуле 2»): у полных работ нет отметок, в плитках прочерк, а не 0.
+  if (records.length && !marked.length) return out;
   const marks = { 5: 0, 4: 0, 3: 0, 2: 0 };
   for (const r of marked) marks[r.mark] += 1;
   out.marks = marks;

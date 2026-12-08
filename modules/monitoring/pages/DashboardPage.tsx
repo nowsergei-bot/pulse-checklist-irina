@@ -60,6 +60,9 @@ const MODES: { mode: Mode; label: string }[] = [
 ];
 const NO_MARKS = 'отметок нет';
 const mark2 = (v: number | null) => (v === null ? '' : v.toFixed(2).replace('.', ','));
+// Полные работы есть, а отметок нет (9 класс в «Модуле 2» без отметки): в столбцах отметок прочерк, а не 0 и не пусто.
+const DASH = '–';
+const unmarked = (x: { n: number; marks: unknown }) => x.n > 0 && x.marks === null;
 const pct = (v: number | null | undefined) => (v === null || v === undefined ? '' : `${v} %`);
 const num = (v: number) => v.toLocaleString('ru-RU', { maximumFractionDigits: 1 });
 const plural = (n: number, one: string, few: string, many: string) => {
@@ -155,7 +158,7 @@ function Low({ d }: { d: Data }) {
 
 function Tiles({ d }: { d: Data }) {
   const s = d.school as Sum;
-  const graded = Boolean(d.work?.graded);
+  const graded = Boolean(d.work?.graded) && !unmarked(s);
   const tile = (big: string, small: string, extra?: string) => (
     <div className="mon-dyn__card">
       <div className={`mon-dyn__big${big === NO_MARKS ? ' mon-dash__none' : ''}`}>{big}</div>
@@ -209,13 +212,13 @@ function Parallels({ d, parallel, onPick }: { d: Data; parallel: number | null; 
             {(d.parallels || []).map(p => (
               <tr key={p.parallel} className={`mon-dash__click${p.parallel === parallel ? ' is-picked' : ''}`} onClick={() => onPick(p.parallel)} tabIndex={0} onKeyDown={e => { if (e.key === 'Enter') onPick(p.parallel); }}>
                 <td className="is-l"><b>{p.parallel}</b></td>
-                {graded ? <td className={markBand(p.avg_mark)}>{mark2(p.avg_mark)}</td> : null}
+                {graded ? <td className={unmarked(p) ? 'mon-band--empty' : markBand(p.avg_mark)}>{unmarked(p) ? DASH : mark2(p.avg_mark)}</td> : null}
                 <td className={band(p.avg_percent)}>{p.avg_percent ?? 'нет'}</td>
                 {graded ? (
                   <>
                     <td className="mon-dash__bar-c"><MarkBar marks={p.marks} /></td>
-                    <td>{pct(p.quality)}</td>
-                    <td>{pct(p.success)}</td>
+                    <td>{unmarked(p) ? DASH : pct(p.quality)}</td>
+                    <td>{unmarked(p) ? DASH : pct(p.success)}</td>
                   </>
                 ) : null}
                 <td>{p.n} из {p.m}</td>
@@ -251,13 +254,13 @@ function Groups({ d, parallel, onGroup, open }: { d: Data; parallel: number; onG
     <tr key={key} className={isPar ? 'is-par mon-dash__par' : `mon-dash__click${id === open ? ' is-picked' : ''}`} onClick={id ? () => onGroup(id) : undefined} tabIndex={id ? 0 : undefined} onKeyDown={id ? e => { if (e.key === 'Enter') onGroup(id); } : undefined}>
       <td className="is-l">{title}</td>
       <td className="is-l mon-dash__teacher">{teacher}</td>
-      {graded ? <td className={g.n ? markBand(g.avg_mark) : 'mon-band--empty'}>{mark2(g.avg_mark)}</td> : null}
+      {graded ? <td className={g.n && !unmarked(g) ? markBand(g.avg_mark) : 'mon-band--empty'}>{unmarked(g) ? DASH : mark2(g.avg_mark)}</td> : null}
       <td className={g.n ? band(g.avg_percent) : 'mon-band--empty'}>{g.avg_percent ?? 'нет данных'}</td>
       {graded ? (
         <>
-          <td className={(g.twos || 0) > 0 ? 'mon-dash__bad' : g.n ? undefined : 'mon-dash__dash'}>{g.n ? g.twos : '–'}</td>
-          <td>{pct(g.quality)}</td>
-          <td>{pct(g.success)}</td>
+          <td className={(g.twos || 0) > 0 ? 'mon-dash__bad' : g.n && !unmarked(g) ? undefined : 'mon-dash__dash'}>{g.n && !unmarked(g) ? g.twos : DASH}</td>
+          <td>{unmarked(g) ? DASH : pct(g.quality)}</td>
+          <td>{unmarked(g) ? DASH : pct(g.success)}</td>
         </>
       ) : null}
       <td className={g.n < g.m ? 'mon-dash__bad' : undefined}>{g.n} из {g.m}</td>
