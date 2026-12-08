@@ -1522,12 +1522,12 @@ a.mon-btn {
   line-height: 1.4;
 }
 .mon-risk__reason.is-two,
-.mon-risk__reason.is-twos { background: var(--mon-p-down-bg); color: var(--mon-p-down-ink); }
+.mon-risk__reason.is-twos { background: var(--mon-p-c-low-bg); color: var(--mon-p-c-low-ink); box-shadow: inset 0 0 0 var(--mon-p-c-width) var(--mon-p-c-low-border); }
 .mon-risk__reason.is-gentle,
 .mon-risk__reason.is-edge,
-.mon-risk__reason.is-avg { background: var(--mon-p-p70-bg); color: var(--mon-p-p70-ink); }
+.mon-risk__reason.is-avg { background: var(--mon-p-c-p70-bg); color: var(--mon-p-c-p70-ink); box-shadow: inset 0 0 0 var(--mon-p-c-width) var(--mon-p-c-p70-border); }
 .mon-risk__reason.is-basic,
-.mon-risk__reason.is-share { background: var(--mon-p-same-bg); color: var(--mon-p-same-ink); }
+.mon-risk__reason.is-share { background: var(--mon-p-c-same-bg); color: var(--mon-p-c-same-ink); box-shadow: inset 0 0 0 var(--mon-p-c-width) var(--mon-p-c-same-border); }
 .mon-an .mon-toolbar .mon-btn--primary {
   background: #c00000;
   border-color: #c00000;
@@ -2047,7 +2047,7 @@ a.mon-btn {
 }
 .mon-wt__cell i.is-up { color: var(--mon-p-up-bg); }
 .mon-wt__cell i.is-down { color: var(--mon-p-down-bg); }
-.mon-wt__cell i.is-same { background: var(--mon-p-same-bg); color: var(--mon-p-same-ink); box-shadow: 0 0 0 1px #fff; }
+.mon-wt__cell i.is-same { background: #fff; color: var(--mon-p-c-same-ink); box-shadow: inset 0 0 0 var(--mon-p-c-width) var(--mon-p-c-same-border); }
 .mon-wt__cell.is-none,
 .mon-wt__cell.is-nodata {
   border: 1.5px dashed var(--mon-p-empty-border);

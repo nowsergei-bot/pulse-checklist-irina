@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { useApi } from './api';
 import { shares100 } from './Dynamics';
 import { band } from './DynamicsScreen';
-import { BAND_LEGEND, PALETTE, xlsxNote, xlsxPercent } from './palette';
+import { BAND_LEGEND, xlsxCell, xlsxNote, xlsxPercent } from './palette';
 import { DEFAULT_SORT, effectiveSort, GroupSort, nextSort, SORT_LABEL, SortKey, sortGroups, sortNote } from './groupSort';
 import ShortList, { LIST_LIMIT, ListWindow, type ListCol } from './ListDialog';
 
@@ -79,9 +79,9 @@ export function markBand(v: number | null) {
   return 'mon-band--low';
 }
 // Те же ступени для Excel.
-function markColor(v: number | null) {
+function markColor(v: number | null): 'p90' | 'p85' | 'p70' | 'low' | null {
   if (v === null) return null;
-  return v >= 4.5 ? PALETTE.p90 : v >= 3.5 ? PALETTE.p85 : v >= 2.8 ? PALETTE.p70 : PALETTE.low;
+  return v >= 4.5 ? 'p90' : v >= 3.5 ? 'p85' : v >= 2.8 ? 'p70' : 'low';
 }
 
 function Block({ title, note, side, children, foot }: { title: string; note?: string; side?: React.ReactNode; children: React.ReactNode; foot?: React.ReactNode }) {
@@ -636,7 +636,6 @@ function sheets(d: Data): Sheet[] {
 
 const LAT: Record<string, string> = { а: 'a', б: 'b', в: 'v', г: 'g', д: 'd', е: 'e', ё: 'e', ж: 'zh', з: 'z', и: 'i', й: 'y', к: 'k', л: 'l', м: 'm', н: 'n', о: 'o', п: 'p', р: 'r', с: 's', т: 't', у: 'u', ф: 'f', х: 'h', ц: 'c', ч: 'ch', ш: 'sh', щ: 'sch', ы: 'y', э: 'e', ю: 'yu', я: 'ya' };
 const latin = (text: string) => text.toLowerCase().split('').map(c => LAT[c] ?? c).join('').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
-const argb = (hex: string) => `FF${hex.slice(1).toUpperCase()}`;
 
 async function download(d: Data) {
   const ExcelJS = (await import('exceljs')).default;
@@ -653,10 +652,7 @@ async function download(d: Data) {
       (t.heat || []).forEach(j => xlsxPercent(row.getCell(j + 1), r[j]));
       (t.marks || []).forEach(j => {
         const c = markColor(typeof r[j] === 'number' ? (r[j] as number) : null);
-        if (!c) return;
-        const cell = row.getCell(j + 1);
-        cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: argb(c.bg) } };
-        cell.font = { ...(cell.font || {}), color: { argb: argb(c.ink) } };
+        if (c) xlsxCell(row.getCell(j + 1), c);
       });
     });
     ws.views = [{ state: 'frozen', ySplit: 4 }];

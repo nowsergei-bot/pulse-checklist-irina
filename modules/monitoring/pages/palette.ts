@@ -92,25 +92,29 @@ export const paletteCss = (() => {
   return `:root{${Object.entries(vars).map(([k, v]) => `--mon-p-${k}:${v}`).join(';')}}`;
 })();
 
-// Excel: заливка и цвет текста ячейки с процентом по той же шкале.
+// Excel (Ира, 08.12): как на экране, рамка, светлый фон того же цвета и цветные цифры.
 const argb = (hex: string) => `FF${hex.slice(1).toUpperCase()}`;
-type XCell = { value: unknown; fill?: unknown; font?: unknown };
+type XCell = { value: unknown; fill?: unknown; font?: unknown; border?: unknown };
+export type CellKind = keyof typeof PALETTE.cell;
+export function xlsxCell(cell: XCell, kind: CellKind) {
+  const c = PALETTE.cell[kind];
+  const side = { style: 'medium', color: { argb: argb(c.border) } };
+  cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: argb(c.bg) } };
+  cell.font = { ...(cell.font as object || {}), color: { argb: argb(c.ink) }, bold: true };
+  cell.border = { top: side, left: side, bottom: side, right: side };
+}
 export function xlsxPercent(cell: XCell, v: unknown) {
   if (typeof v !== 'number') return;
-  const c = PALETTE[percentBand(v)];
-  cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: argb(c.bg) } };
-  cell.font = { ...(cell.font as object || {}), color: { argb: argb(c.ink) } };
+  xlsxCell(cell, percentBand(v));
 }
 export function xlsxRisk(cell: XCell) {
-  cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: argb(PALETTE.down.bg) } };
-  cell.font = { ...(cell.font as object || {}), color: { argb: argb(PALETTE.down.ink) } };
+  xlsxCell(cell, 'low');
 }
+const MARK_KIND: Record<number, CellKind> = { 5: 'p90', 4: 'p85', 3: 'p70', 2: 'low' };
 // Шапка столбца отметки «5»..«2» в цвете отметки.
 export function xlsxMark(cell: XCell, m: unknown) {
-  const c = PALETTE.mark[Number(m) as 5 | 4 | 3 | 2];
-  if (!c) return;
-  cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: argb(c.bg) } };
-  cell.font = { ...(cell.font as object || {}), color: { argb: argb(c.ink) } };
+  const k = MARK_KIND[Number(m)];
+  if (k) xlsxCell(cell, k);
 }
 export const xlsxNote = argb(PALETTE.soft.note);
 export const xlsxMuted = argb(PALETTE.empty.ink);
