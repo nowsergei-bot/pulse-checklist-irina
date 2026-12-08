@@ -34,6 +34,26 @@ export const LEVEL_COLORS = [
   "#79AF54",
   "#2C7D55",
 ];
+/**
+ * Плашки уровней (Ира, 08.12): рамка 2px в цвете уровня, светлый фон того же оттенка, текст в тёмном оттенке.
+ * Столбики и полосы остаются сплошной заливкой LEVEL_COLORS.
+ */
+export const LEVEL_CELLS = [
+  { border: "#CA4638", bg: "#FBEDEB", ink: "#A8362A" },
+  { border: "#E98932", bg: "#FDF1E6", ink: "#A85A14" },
+  { border: "#E7B522", bg: "#FCF6E0", ink: "#7A5D06" },
+  { border: "#79AF54", bg: "#EEF6E9", ink: "#3F7522" },
+  { border: "#2C7D55", bg: "#E5F1EB", ink: "#1F5C3E" },
+];
+/** Стиль плашки уровня; предварительный итог: пунктирная рамка. */
+export function levelCellStyle(i: number, preliminary = false) {
+  const c = LEVEL_CELLS[i];
+  return {
+    backgroundColor: c.bg,
+    color: c.ink,
+    border: `2px ${preliminary ? "dashed" : "solid"} ${c.border}`,
+  };
+}
 export const DISCREPANCY_NAMES = {
   А: "Общая оценка не совпадает с чек-листом",
   Б: "Наблюдатели разошлись",

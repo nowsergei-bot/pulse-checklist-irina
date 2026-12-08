@@ -243,9 +243,16 @@ function fallbackTeacherRows(
   return { byDept, byTeacher };
 }
 
+// Клетка как в мониторинге (08.12): рамка 2px, светлый фон того же цвета, цифры тёмным оттенком.
 function heatFill(ratio: number): string {
-  if (ratio <= 0) return 'color-mix(in srgb, #94a3b8 28%, #fff)';
-  return `color-mix(in srgb, ${trafficColor(ratio)} 70%, #fff)`;
+  if (ratio <= 0) return '#fff';
+  return `color-mix(in srgb, ${trafficColor(ratio)} 12%, #fff)`;
+}
+function heatBorder(ratio: number): string {
+  return ratio <= 0 ? '#c3cbc8' : trafficColor(ratio);
+}
+function heatInk(ratio: number): string {
+  return ratio <= 0 ? '#4f5d58' : `color-mix(in srgb, ${trafficColor(ratio)} 78%, #000)`;
 }
 
 function DeptHeatmapTable({ heatmap }: { heatmap: DeptHeatmap }) {
@@ -273,7 +280,7 @@ function DeptHeatmapTable({ heatmap }: { heatmap: DeptHeatmap }) {
               <span
                 key={`${department}-${sec.code}`}
                 className="vcd-heatmap__cell"
-                style={{ background: heatFill(ratio), color: trafficColor(ratio) }}
+                style={{ background: heatFill(ratio), color: heatInk(ratio), border: `2px solid ${heatBorder(ratio)}` }}
                 title={`${department} · ${sec.title}: ${scorePct(ratio)}%`}
               >
                 {scorePct(ratio)}

@@ -29,6 +29,7 @@ import {
   COMPACT_LIST_SIZE,
   DISCREPANCY_NAMES,
   LEVEL_COLORS,
+  levelCellStyle,
   LEVELS,
   discrepancies,
   displayScore,
@@ -135,10 +136,7 @@ export function Badge({
   return i < 0 ? null : (
     <span
       className={`vcr-level${preliminary ? " vcr-level--preliminary" : ""}`}
-      style={{
-        backgroundColor: LEVEL_COLORS[i],
-        color: !preliminary && (i === 0 || i === 4) ? "#fff" : "#152315",
-      }}
+      style={levelCellStyle(i, preliminary)}
     >
       {prefix ? `${prefix}: ` : ""}
       {LEVELS[i]}
@@ -156,10 +154,7 @@ function ObserverBadge({ rows }: { rows: ReportVisit[] }) {
   return (
     <span
       className="vcr-level"
-      style={{
-        backgroundColor: LEVEL_COLORS[i],
-        color: i === 0 || i === 4 ? "#fff" : "#152315",
-      }}
+      style={levelCellStyle(i)}
       title={
         lower
           ? `Один из наблюдателей оценил ниже: ${RATING_LABELS[level.lowest - 1]}, ${dateText(level.lowestDate)}`

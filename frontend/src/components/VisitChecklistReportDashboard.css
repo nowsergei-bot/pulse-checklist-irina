@@ -400,14 +400,16 @@
 .vcr-level {
   display: inline-block;
   margin: 4px 0;
-  padding: 4px 8px;
+  padding: 2px 6px;
+  border: 2px solid transparent;
   border-radius: 5px;
   color: #152315;
   font-size: 12px;
   font-weight: 600;
 }
+/* Предварительный итог: пунктирная рамка (стиль из levelCellStyle). */
 .vcr-level--preliminary {
-  background-image: linear-gradient(#ffffffaa, #ffffffaa);
+  background-image: none;
 }
 .vcr-level-chart {
   display: flex;
@@ -1143,7 +1145,8 @@
   margin-right: 6px;
 }
 .vcr-level--none {
-  background-color: #e3e7e5;
+  background-color: #fff;
+  border: 2px dashed #c3cbc8;
   color: #4f5d58;
 }
 
