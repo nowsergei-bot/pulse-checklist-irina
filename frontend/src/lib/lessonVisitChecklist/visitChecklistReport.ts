@@ -589,6 +589,10 @@ export type ReportVisit = {
   pairKey: string | null;
   /** Чек-лист исправлен после отправки: дата и время последней правки (ISO). */
   editedAt?: string;
+  /** Только у урока из lessonObservations: чек-листы наблюдателей этого урока. */
+  observations?: ReportVisit[];
+  /** Ответы пунктов без баллов по коду формы (например, 11.1 «Дисциплина»): для ограничителя уровня. */
+  answersByCode?: Record<string, string>;
 };
 export type ReportTeacher = {
   key: string;
@@ -744,6 +748,12 @@ export function buildLessonReport(
           ? value("10.2")
           : ""),
       pairKey,
+      answersByCode: Object.fromEntries(
+        allQuestions(checklist)
+          .filter((q) => q.code && !score.items.some((i) => i.code === q.code))
+          .map((q) => [q.code, pick(row.answers[q.id])] as const)
+          .filter(([, answer]) => answer),
+      ),
       ...(row.edit?.edited_at ? { editedAt: row.edit.edited_at } : {}),
     };
   });
@@ -891,6 +901,7 @@ export function lessonObservations(rows: ReportVisit[]): ReportVisit[] {
       .map((i) => i.code);
     return {
       ...first,
+      observations: group,
       visitor: [...new Set(group.map((v) => v.visitor))].join("; "),
       rating: mean(group.map((v) => v.rating)),
       ratingOriginal: [

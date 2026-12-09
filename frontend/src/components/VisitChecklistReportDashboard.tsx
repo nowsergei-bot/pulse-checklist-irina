@@ -17,7 +17,6 @@ import {
   reportPersonKey,
   SECTION_NAMES,
   type ReportVisit,
-  RATING_LABELS,
   responseEditChanges,
   responseEditChecklist,
   responseEditImpact,
@@ -30,7 +29,9 @@ import {
   DISCREPANCY_NAMES,
   LEVEL_COLORS,
   levelCellStyle,
+  levelOutlineStyle,
   LEVELS,
+  observerRatingIndex,
   discrepancies,
   displayScore,
   fullLessonCount,
@@ -55,7 +56,11 @@ import {
   UNIT_FILTER_NOT_DEFINED,
   UNIT_NOT_DEFINED,
   ATTENTION_GROUP_NAMES,
-  ATTENTION_REASON_NAMES,
+  effectiveLevelIndex,
+  lessonAttention,
+  LEVEL_LIMIT,
+  levelLimitCodes,
+  mismatchText,
   observerLevel,
   COVERAGE_EXCLUDED_DEPARTMENT_IDS,
   DIRECTOR_PERIODS,
@@ -130,43 +135,63 @@ export function Badge({
   percent,
   preliminary = false,
   prefix = "",
+  limit = [],
 }: {
   percent: number | null;
   preliminary?: boolean;
   /** Подпись перед уровнем, например «По баллам». */
   prefix?: string;
+  /** Сработавшие пункты ограничителя уровня: уровень не выше «среднего». */
+  limit?: string[];
 }) {
-  const i = levelIndex(percent);
+  const raw = levelIndex(percent);
+  const i = raw >= 0 && limit.length ? Math.min(raw, LEVEL_LIMIT.maxLevel) : raw;
   return i < 0 ? null : (
     <span
       className={`vcr-level${preliminary ? " vcr-level--preliminary" : ""}`}
       style={levelCellStyle(i, preliminary)}
+      title={
+        limit.length
+          ? `Уровень ограничен пунктами ${limit.join(", ")}; по одним баллам: ${LEVELS[raw].toLocaleLowerCase("ru")}`
+          : undefined
+      }
     >
-      {prefix ? `${prefix}: ` : ""}
-      {LEVELS[i]}
+      {prefix ? `${prefix}: ${LEVELS[i].toLocaleLowerCase("ru")}` : LEVELS[i]}
+      {limit.length ? ` (ограничен: ${limit.join(", ")})` : ""}
       {preliminary ? " · предварительно" : ""}
     </span>
   );
 }
-/** Плашка уровня по итоговой оценке урока (10.1); стрелка, если кто-то из наблюдателей оценил ниже. */
+/**
+ * Плашка учителя по общей оценке урока (12.1, в старых 10.1): контур без заливки, чтобы не путать с уровнем
+ * по баллам; стрелка, если кто-то из наблюдателей оценил ниже. Без оценок плашки нет.
+ */
 function ObserverBadge({ rows }: { rows: ReportVisit[] }) {
   const level = observerLevel(rows);
-  if (!level)
-    return <span className="vcr-level vcr-level--none">Наблюдатель: нет оценки</span>;
+  if (!level) return null;
   const i = level.value - 1,
     lower = level.lowest < level.value;
   return (
     <span
-      className="vcr-level"
-      style={levelCellStyle(i)}
+      className="vcr-level vcr-level--observer"
+      style={levelOutlineStyle(i)}
       title={
         lower
-          ? `Один из наблюдателей оценил ниже: ${RATING_LABELS[level.lowest - 1]}, ${dateText(level.lowestDate)}`
+          ? `Один из наблюдателей оценил ниже: ${LEVELS[level.lowest - 1].toLocaleLowerCase("ru")}, ${dateText(level.lowestDate)}`
           : undefined
       }
     >
-      Наблюдатель: {level.label}
+      наблюдатель: {level.label.toLocaleLowerCase("ru")}
       {lower ? " ↓" : ""}
+    </span>
+  );
+}
+/** Плашка оценки наблюдателя у посещения или урока (у урока среднее по наблюдателям, округлённое до уровня). */
+function ObserverRatingBadge({ visit }: { visit: ReportVisit }) {
+  const i = visit.self ? -1 : observerRatingIndex(visit.rating);
+  return i < 0 ? null : (
+    <span className="vcr-level vcr-level--observer" style={levelOutlineStyle(i)}>
+      наблюдатель: {LEVELS[i].toLocaleLowerCase("ru")}
     </span>
   );
 }
@@ -186,7 +211,7 @@ function TeacherLevels({
     <span className="vcr-scorecell vcr-scorecell--teacher">
       {text != null && <span className="vcr-scorecell__value">{text}</span>}
       {text != null && (
-        <Badge percent={percent} preliminary={preliminary} prefix="По баллам" />
+        <Badge percent={percent} preliminary={preliminary} prefix="по баллам" />
       )}
       <ObserverBadge rows={rows} />
     </span>
@@ -197,15 +222,31 @@ function ScoreLevel({
   text,
   percent,
   preliminary = false,
+  visit,
 }: {
   text: string;
   percent: number | null;
   preliminary?: boolean;
+  /** Посещение или урок наблюдателя: подпись «по баллам» и вторая плашка оценки наблюдателя. */
+  visit?: ReportVisit;
 }) {
+  const observed = Boolean(visit && !visit.self);
+  const mismatch = observed ? mismatchText(visit!) : "";
   return (
     <span className="vcr-scorecell">
       <span className="vcr-scorecell__value">{text}</span>
-      <Badge percent={percent} preliminary={preliminary} />
+      <Badge
+        percent={percent}
+        preliminary={preliminary}
+        prefix={observed ? "по баллам" : ""}
+        limit={observed ? levelLimitCodes(visit!) : []}
+      />
+      {observed && <ObserverRatingBadge visit={visit!} />}
+      {mismatch && (
+        <span className="vcr-mismatch" title={mismatch}>
+          ⚠ {mismatch}
+        </span>
+      )}
     </span>
   );
 }
@@ -225,6 +266,7 @@ function Score({ visit }: { visit: ReportVisit }) {
         text={`${displayScore(value, maximum)} из ${maximum}`}
         percent={scorePercent(visit) ?? preliminaryPercent(visit)}
         preliminary={!full}
+        visit={visit}
       />
       {!full && <small>Предварительно</small>}
       {visit.score.mixedApplicability && <small>Разная применимость</small>}
@@ -732,7 +774,7 @@ function DirectorSummary({
           "Полных уроков": t.fullLessons,
           "Ниже 70": t.below70,
           Повторяемость: t.repeat,
-          Причина: ATTENTION_REASON_NAMES[t.reason],
+          Причина: t.reasonText,
           Наблюдатель: observerLevel(t.rows)?.label ?? "нет оценки",
         })),
       );
@@ -911,7 +953,7 @@ function DirectorSummary({
                         </td>
                         <td data-label="Повторяемость">
                           {t.repeat}
-                          <small>{ATTENTION_REASON_NAMES[t.reason]}</small>
+                          <small>{t.reasonText}</small>
                         </td>
                       </tr>
                     );
@@ -2176,21 +2218,19 @@ export default function VisitChecklistReportDashboard({
             </td>
             <td>
               {t.repeat}
-              <small>{ATTENTION_REASON_NAMES[t.reason]}</small>
+              <small>{t.reasonText}</small>
             </td>
             <td>
               {lessonObservations(t.rows)
-                .filter((v) =>
-                  t.below70
-                    ? scorePercent(v) != null && scorePercent(v)! < 70
-                    : // Попал только по оценке наблюдателя: урок с самой низкой оценкой 10.1.
-                      t.rows.some(
-                        (r) =>
-                          !r.self &&
-                          r.rating === observerLevel(t.rows)?.lowest &&
-                          (v.pairKey ? r.pairKey === v.pairKey : r.id === v.id),
-                      ),
+                // Урок ниже 50 или 70 по баллам, по оценке наблюдателя или по ограничителю (lessonAttention).
+                .map((v) => ({ v, a: lessonAttention(v) }))
+                .filter(({ a }) => a.below70 || a.below50)
+                .sort(
+                  (x, y) =>
+                    Number(y.a.below50) - Number(x.a.below50) ||
+                    (scorePercent(x.v) ?? 101) - (scorePercent(y.v) ?? 101),
                 )
+                .map(({ v }) => v)
                 .slice(0, 1)
                 .map((v) => (
                   <p key={v.id}>
@@ -2440,6 +2480,13 @@ export default function VisitChecklistReportDashboard({
           Максимум: v.score.max,
           Доля: scorePercent(v),
           Статус: v.score.total == null ? "Предварительно" : "Полный",
+          "Уровень по баллам":
+            LEVELS[levelIndex(scorePercent(v) ?? preliminaryPercent(v))] ?? "",
+          // У урока с несколькими наблюдателями среднее, округлённое до уровня; без оценки пусто.
+          "Оценка наблюдателя": LEVELS[observerRatingIndex(v.rating)] ?? "",
+          "Уровень урока": LEVELS[effectiveLevelIndex(v)] ?? "",
+          "Уровень ограничен": levelLimitCodes(v).join(", "),
+          Расхождение: mismatchText(v),
         })),
       );
       sheet(
@@ -2450,7 +2497,7 @@ export default function VisitChecklistReportDashboard({
           Среднее: t.average,
           Группа: ATTENTION_GROUP_NAMES[t.group],
           Повторяемость: t.repeat,
-          Причина: ATTENTION_REASON_NAMES[t.reason],
+          Причина: t.reasonText,
           Наблюдатель: observerLevel(t.rows)?.label ?? "нет оценки",
         })),
       );
@@ -2493,6 +2540,13 @@ export default function VisitChecklistReportDashboard({
           Наблюдатель: v.visitor,
           Формат: v.self ? "" : v.online ? "Онлайн" : "Очно",
           "Просмотр записи": v.recording ? "да" : "",
+          // Каждый чек-лист: оценка наблюдателя (12.1 / 10.1 / онлайн 11.1) и уровни.
+          "Оценка наблюдателя": v.self ? "" : v.ratingMapped,
+          "Уровень по баллам":
+            LEVELS[levelIndex(scorePercent(v) ?? preliminaryPercent(v))] ?? "",
+          "Уровень с учётом ограничителя": LEVELS[effectiveLevelIndex(v)] ?? "",
+          "Сработавшие пункты": levelLimitCodes(v).join(", "),
+          Расхождение: mismatchText(v),
           "Общие выводы": v.feedback,
           "Что я возьму с собой": v.practice === v.feedback ? "" : v.practice,
           Изменено: v.editedAt ? editedAtText(v.editedAt) : "",

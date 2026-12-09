@@ -1222,3 +1222,11 @@ small.vcr-edited {
   padding-left: 10px;
   border-left: 3px solid #e3d7a8;
 }
+
+/* Расхождение оценки наблюдателя и уровня по баллам (от одного уровня): значок с подписью рядом с плашками */
+.vcr-mismatch {
+  color: #a8362a;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.3;
+}

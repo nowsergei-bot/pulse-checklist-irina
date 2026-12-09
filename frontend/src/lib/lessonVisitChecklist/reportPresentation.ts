@@ -11,7 +11,6 @@ import {
   lessonObservations,
   mean,
   pairedSelf,
-  RATING_LABELS,
   reportPersonKey,
   REPORT_START,
   SECTION_NAMES,
@@ -53,6 +52,138 @@ export function levelCellStyle(i: number, preliminary = false) {
     color: c.ink,
     border: `2px ${preliminary ? "dashed" : "solid"} ${c.border}`,
   };
+}
+/**
+ * Вторая плашка «наблюдатель: …» (Ира, 09.12): те же цвета уровней, но контур без заливки,
+ * чтобы не путать с уровнем по баллам.
+ */
+export function levelOutlineStyle(i: number) {
+  const c = LEVEL_CELLS[i];
+  return {
+    backgroundColor: "transparent",
+    color: c.ink,
+    border: `2px solid ${c.border}`,
+  };
+}
+/**
+ * Индекс в LEVELS по оценке наблюдателя «Общая оценка урока» (1…5; 12.1, онлайн 11.1, в старых 10.1).
+ * У урока с несколькими наблюдателями приходит среднее: округляем до ближайшего уровня.
+ * Старые ответы сопоставляются как раньше: «низкий» → «очень низкий», «ниже среднего» → «низкий».
+ */
+export function observerRatingIndex(rating: number | null | undefined): number {
+  if (rating == null || !Number.isFinite(rating)) return -1;
+  return Math.min(LEVELS.length - 1, Math.max(0, Math.round(rating) - 1));
+}
+/**
+ * Подписи плашек посещения или урока: «по баллам: высокий» и «наблюдатель: средний».
+ * Без оценки наблюдателя (и у самоанализа) вторая подпись не нужна.
+ */
+export function visitLevelLabels(visit: ReportVisit): string[] {
+  const out: string[] = [];
+  const score = effectiveLevelIndex(visit),
+    limit = levelLimitCodes(visit);
+  if (score >= 0)
+    out.push(
+      `по баллам: ${LEVELS[score].toLocaleLowerCase("ru")}${limit.length ? ` (ограничен: ${limit.join(", ")})` : ""}`,
+    );
+  const observer = visit.self ? -1 : observerRatingIndex(visit.rating);
+  if (observer >= 0)
+    out.push(`наблюдатель: ${LEVELS[observer].toLocaleLowerCase("ru")}`);
+  return out;
+}
+
+/**
+ * Ограничитель уровня (ТЗ Иры 09.12.2026): если в чек-листе отмечен хотя бы один вариант из списка,
+ * уровень чек-листа не выше «среднего». Баллы и доля не меняются. Единственное место списка пунктов:
+ * варианты сравниваются по началу текста без регистра и кавычек (формы 4.1, до 09.11 и онлайн).
+ * Пункт, который не учитывается (4.2 при наблюдателе с другой кафедры, «не оцениваю»), не ограничивает.
+ */
+export const LEVEL_LIMIT: {
+  enabled: boolean;
+  /** Самый высокий уровень при сработавшем ограничителе (индекс в LEVELS: 2 = «Средний»). */
+  maxLevel: number;
+  items: Record<string, string[]>;
+} = {
+  enabled: true,
+  maxLevel: 2,
+  items: {
+    "6.2": ["вовлечена только часть класса", "массовое отсутствие вовлечённости"],
+    "9.3": ["атмосфера на уроке не создана", "психологический комфорт отсутствует"],
+    "9.1": ["учитель некорректно обращается к учащимся"],
+    "4.2": ["допускает предметные ошибки"],
+    // Дисциплина есть только в форме 4.1 (Ира, 09.12.2026).
+    "11.1": ["недопустимое поведение"],
+  },
+};
+const limitText = (text: string) =>
+  text
+    .toLocaleLowerCase("ru")
+    .replace(/ё/g, "е")
+    .replace(/["«»“”„]/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+/** Пункты ограничителя, сработавшие в одном чек-листе. */
+function checklistLimitCodes(visit: ReportVisit): string[] {
+  if (!LEVEL_LIMIT.enabled || visit.self) return [];
+  const out: string[] = [];
+  for (const [code, variants] of Object.entries(LEVEL_LIMIT.items)) {
+    const item = visit.score.items.find((i) => i.code === code);
+    // Пункт без баллов (11.1 «Дисциплина») берётся из ответов формы.
+    const answer = item ? (item.na ? "" : item.answer) : visit.answersByCode?.[code] || "";
+    if (!answer) continue;
+    // Ответ с несколькими отметками (старая 9.1) приходит через «; ».
+    const answers = answer.split(/;\s*/).map(limitText);
+    if (variants.some((v) => answers.some((a) => a.startsWith(limitText(v)))))
+      out.push(code);
+  }
+  return out;
+}
+/** Сработавшие пункты ограничителя у чек-листа или урока (у урока: хотя бы у одного наблюдателя). */
+export function levelLimitCodes(visit: ReportVisit): string[] {
+  const codes = new Set(
+    (visit.observations || [visit]).flatMap(checklistLimitCodes),
+  );
+  return Object.keys(LEVEL_LIMIT.items).filter((c) => codes.has(c));
+}
+/** Уровень по баллам с учётом ограничителя (индекс в LEVELS; -1, если итога нет). */
+export function effectiveLevelIndex(visit: ReportVisit): number {
+  const i = levelIndex(scorePercent(visit) ?? preliminaryPercent(visit));
+  return i >= 0 && levelLimitCodes(visit).length
+    ? Math.min(i, LEVEL_LIMIT.maxLevel)
+    : i;
+}
+export type ObserverMismatch = {
+  visit: ReportVisit;
+  /** Уровень по баллам с учётом ограничителя. */
+  score: number;
+  /** Оценка наблюдателя (индекс в LEVELS). */
+  observer: number;
+};
+/**
+ * Расхождение от одного уровня в любую сторону: оценка наблюдателя и уровень его чек-листа.
+ * У урока проверяется каждый наблюдатель.
+ */
+export function observerMismatches(visit: ReportVisit): ObserverMismatch[] {
+  if (visit.self) return [];
+  return (visit.observations || [visit]).flatMap((v) => {
+    const observer = observerRatingIndex(v.rating),
+      score = effectiveLevelIndex(v);
+    return observer >= 0 && score >= 0 && observer !== score
+      ? [{ visit: v, score, observer }]
+      : [];
+  });
+}
+const lower = (i: number) => LEVELS[i].toLocaleLowerCase("ru");
+/** Подпись значка расхождения: «расхождение: по баллам высокий, наблюдатель средний». */
+export function mismatchText(visit: ReportVisit): string {
+  const list = observerMismatches(visit);
+  const several = (visit.observations?.length || 1) > 1;
+  return list
+    .map(
+      (m) =>
+        `расхождение${several ? ` (${shortName(m.visit.visitor)})` : ""}: по баллам ${lower(m.score)}, наблюдатель ${lower(m.observer)}`,
+    )
+    .join("; ");
 }
 export const DISCREPANCY_NAMES = {
   А: "Общая оценка не совпадает с чек-листом",
@@ -224,10 +355,10 @@ export type Discrepancy = {
   direction?: "выше" | "ниже";
 };
 function describe(v: ReportVisit) {
-  const p = scorePercent(v) ?? preliminaryPercent(v),
-    label = LEVELS[levelIndex(p)];
+  const label = LEVELS[effectiveLevelIndex(v)],
+    limit = levelLimitCodes(v);
   const value = v.score.total ?? v.score.subtotal;
-  return `${v.self ? "Самоанализ" : shortName(v.visitor)}: ${displayScore(value, v.score.max)}, ${label?.toLocaleLowerCase("ru") || "уровень не определён"} (общая оценка: ${v.ratingMapped.toLocaleLowerCase("ru") || "не выбрана"})`;
+  return `${v.self ? "Самоанализ" : shortName(v.visitor)}: ${displayScore(value, v.score.max)}, ${label?.toLocaleLowerCase("ru") || "уровень не определён"}${limit.length ? ` (уровень ограничен: ${limit.join(", ")})` : ""} (общая оценка: ${v.ratingMapped.toLocaleLowerCase("ru") || "не выбрана"})`;
 }
 /** Flags are annotations; they never mutate scores or the support selection. */
 export function discrepancies(
@@ -257,15 +388,10 @@ export function discrepancies(
         direction,
       });
     for (const v of observations) {
-      const calculated = levelIndex(scorePercent(v) ?? preliminaryPercent(v)),
-        selected = LEVELS.indexOf(v.ratingMapped);
-      if (
-        selected >= 0 &&
-        calculated >= 0 &&
-        Math.abs(selected - calculated) >= 2
-      )
-        add("А", [v], undefined, selected > calculated ? "выше" : "ниже");
-      if (selected >= 3) {
+      // С 09.12.2026 расхождение от одного уровня; уровень по баллам с учётом ограничителя.
+      const [m] = observerMismatches(v);
+      if (m) add("А", [v], undefined, m.observer > m.score ? "выше" : "ниже");
+      if (LEVELS.indexOf(v.ratingMapped) >= 3) {
         const grounds = v.score.items.filter(
           (i) =>
             i.status === "scored" &&
@@ -356,10 +482,9 @@ export function teacherResultGroups(
         (i) => eligibleItem(i) || (i.value != null && !i.na),
       );
       const partialMaximum = applicable.reduce((n, i) => n + i.max, 0);
+      // Одна строка на учителя (09.12.2026): полные уроки с максимумом 100 и с уменьшенным максимумом вместе.
       const key = !partial
-        ? visit.score.max === 100 && !visit.score.mixedApplicability
-          ? "full"
-          : "reduced"
+        ? "full"
         : preliminaryPercent(visit) == null
           ? "unfinished"
           : `partial:${partialMaximum}:${applicable
@@ -392,7 +517,7 @@ export function teacherResultGroups(
       const value = percent == null ? null : (percent / 100) * maximum;
       const title =
         key === "full"
-          ? "Полные итоги из 100"
+          ? "Полные итоги"
           : key === "reduced"
             ? "Итоги с уменьшенным максимумом"
             : key === "unfinished"
@@ -749,6 +874,8 @@ export const ATTENTION_REASON_NAMES: Record<AttentionReason, string> = {
 export type AttentionInfo = {
   group: AttentionGroup;
   reason: AttentionReason;
+  /** Причина словами, одна и та же на всех экранах и в Excel: «по баллам; по оценке наблюдателя: средний; уровень ограничен: 6.2». */
+  reasonText: string;
   average: number | null;
   fullLessons: number;
   below70: number;
@@ -796,48 +923,102 @@ export function observerLevel(rows: ReportVisit[]): ObserverLevel | null {
         lowest = r;
         lowestDate = l.date;
       }
-  return { value, label: RATING_LABELS[value - 1], lowest, lowestDate };
+  // Подпись по шкале уровней: «низкий» → «Очень низкий», «ниже среднего» → «Низкий».
+  return { value, label: LEVELS[value - 1], lowest, lowestDate };
 }
 
+/** Почему урок попадает в «Нужна методическая поддержка»: ниже 50 (А), ниже 70 (Б), причины словами. */
+export function lessonAttention(lesson: ReportVisit): {
+  below50: boolean;
+  below70: boolean;
+  /** Полный урок ниже 70 по одним баллам. */
+  byScore: boolean;
+  /** Наблюдатель ниже уровня по баллам: «Низкий» / «Очень низкий» (А) или «Средний» (Б). */
+  observerA: boolean;
+  observerB: boolean;
+  /** Сработал ограничитель у полного урока от 70. */
+  limited: boolean;
+  reasons: string[];
+} {
+  const percent = scorePercent(lesson);
+  const several = (lesson.observations?.length || 1) > 1;
+  const reasons: string[] = [];
+  const add = (text: string) => {
+    if (!reasons.includes(text)) reasons.push(text);
+  };
+  let observerA = false,
+    observerB = false;
+  // Оценка наблюдателя ниже уровня его чек-листа по баллам (с ограничителем).
+  for (const m of observerMismatches(lesson)) {
+    if (m.observer >= m.score || m.observer > 2) continue;
+    if (m.observer <= 1) observerA = true;
+    else if (percent != null) observerB = true;
+    else continue;
+    add(`по оценке наблюдателя: ${lower(m.observer)}${several ? ` (${shortName(m.visit.visitor)})` : ""}`);
+  }
+  // Без полного итога «Низкий» / «Очень низкий» от наблюдателя, как и раньше, ведёт в А.
+  if (percent == null)
+    for (const v of lesson.observations || [lesson]) {
+      const r = v.self ? -1 : observerRatingIndex(v.rating);
+      if (r >= 0 && r <= 1) {
+        observerA = true;
+        add(`по оценке наблюдателя: ${lower(r)}${several ? ` (${shortName(v.visitor)})` : ""}`);
+      }
+    }
+  const limit = percent != null && percent >= 70 ? levelLimitCodes(lesson) : [];
+  if (limit.length) add(`уровень ограничен: ${limit.join(", ")}`);
+  const byScore = percent != null && percent < 70;
+  return {
+    below50: (percent != null && percent < 50) || observerA,
+    below70: byScore || observerA || observerB || limit.length > 0,
+    byScore,
+    observerA,
+    observerB,
+    limited: limit.length > 0,
+    reasons,
+  };
+}
 /**
  * «Нужна методическая поддержка» в двух группах. Сравнение итогов точное, без округления.
- * А: средний итог по полным урокам ниже 70, полный урок ниже 50 или хотя бы один наблюдатель
- * поставил «Низкий» / «Ниже среднего».
- * Б (если не А): полный урок ниже 70 или наблюдатель поставил «Средний» уроку с итогом от 70.
- * Сначала А, внутри по возрастанию среднего итога.
+ * Урок считается по меньшему из уровня по баллам (с ограничителем) и оценки каждого наблюдателя
+ * (lessonAttention). А: средний итог по полным урокам ниже 70 или урок ниже 50. Б (если не А): урок ниже 70.
+ * Средний итог учителя по долям не меняется. Сначала А, внутри по возрастанию среднего итога.
  */
 export function attentionTeachers<
   T extends { key: string; name: string; rows: ReportVisit[] },
 >(teachers: T[]): (T & AttentionInfo)[] {
   const out: (T & AttentionInfo)[] = [];
   for (const teacher of teachers) {
-    const percents = lessonObservations(teacher.rows)
-      .map((lesson) => scorePercent(lesson))
-      .filter((p): p is number => p != null);
-    const below70 = percents.filter((p) => p < 70).length;
+    const lessons = lessonObservations(teacher.rows).map((lesson) => ({
+      lesson,
+      percent: scorePercent(lesson),
+      ...lessonAttention(lesson),
+    }));
+    const full = lessons.filter((l) => l.percent != null);
     const average = schoolAverage(teacher.rows);
-    const lessons = lessonRatings(teacher.rows);
     const scoreA =
-      (average != null && average < 70) || percents.some((p) => p < 50);
-    const observerA = lessons.some((l) => l.ratings.some((r) => r <= 2));
-    const observerB = lessons.some(
-      (l) => l.percent != null && l.percent >= 70 && l.ratings.includes(3),
-    );
-    if (!below70 && !observerA && !observerB) continue;
-    const group: AttentionGroup = scoreA || observerA ? "A" : "B";
-    const [byScore, byObserver] =
-      group === "A" ? [scoreA, observerA] : [below70 > 0, observerB];
-    const lowest = Math.min(...lessons.flatMap((l) => l.ratings));
+      (average != null && average < 70) || full.some((l) => l.percent! < 50);
+    const otherA = lessons.some((l) => l.observerA);
+    const scoreB = full.some((l) => l.byScore);
+    const otherB = lessons.some((l) => l.observerB || l.limited);
+    if (!scoreA && !otherA && !scoreB && !otherB) continue;
+    const group: AttentionGroup = scoreA || otherA ? "A" : "B";
+    const byScore = group === "A" ? scoreA : scoreB,
+      byObserver = group === "A" ? otherA : otherB;
+    const reasons = [
+      ...(byScore ? ["по баллам"] : []),
+      ...new Set(lessons.flatMap((l) => l.reasons)),
+    ];
+    const below70 = full.filter((l) => l.below70).length;
     out.push({
       ...teacher,
       group,
       reason: byScore && byObserver ? "both" : byScore ? "score" : "observer",
+      reasonText: reasons.join("; "),
       average,
-      fullLessons: percents.length,
+      fullLessons: full.length,
       below70,
-      repeat: below70
-        ? repeatText(percents.length, below70)
-        : `оценка наблюдателя: ${RATING_LABELS[lowest - 1].toLocaleLowerCase("ru")}`,
+      repeat: repeatText(full.length, below70),
     });
   }
   return out.sort(

@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import {
+  buildLessonReport,
   directLessonScore,
   lessonObservations,
   type ReportVisit,
@@ -10,6 +11,12 @@ import {
   attentionTeachers,
   COMPACT_LIST_SIZE,
   observerLevel,
+  observerRatingIndex,
+  visitLevelLabels,
+  LEVEL_LIMIT,
+  levelLimitCodes,
+  effectiveLevelIndex,
+  mismatchText,
   TEACHER_SORTS,
   compactRows,
   discrepancies,
@@ -153,9 +160,15 @@ test("A112/A113: mixed maxima and equal teacher weights match 2015/28", () => {
 test("A118/A119/A120: A and B thresholds, pairs and linked self only", () => {
   const a = make(1, 69),
     b = make(2, 54, 100, "a", "1");
+  // С 09.12.2026 расхождение от одного уровня: 69 («Средний») и «Высокий».
   a.ratingMapped = "Очень высокий";
+  a.rating = 5;
   assert.equal(discrepancies([a]).filter((f) => f.type === "А").length, 1);
   a.ratingMapped = "Высокий";
+  a.rating = 4;
+  assert.equal(discrepancies([a]).filter((f) => f.type === "А").length, 1);
+  a.ratingMapped = "Средний";
+  a.rating = 3;
   assert.equal(discrepancies([a]).filter((f) => f.type === "А").length, 0);
   assert.equal(discrepancies([a, b]).filter((f) => f.type === "Б").length, 1);
   b.score.total = 54.001;
@@ -253,7 +266,8 @@ test("A105/A113: reduced maxima share one ranking by exact ratios", () => {
   ];
   const groups = teacherResultGroups(teachers);
   assert.equal(groups.length, 1);
-  assert.equal(groups[0].key, "reduced");
+  // С 09.12.2026 полные уроки с любым максимумом в одной группе.
+  assert.equal(groups[0].key, "full");
   assert.deepEqual(
     groups[0].rows.map((row) => row.key),
     ["a", "b"],
@@ -524,9 +538,11 @@ test("attention by observer rating: groups and reasons", () => {
     ["A", "both"],
   );
   assert.equal(byKey.has("t90"), false);
-  assert.equal(byKey.get("t75")?.below70, 0);
-  assert.equal(byKey.get("t75")?.repeat, "оценка наблюдателя: ниже среднего");
-  assert.equal(byKey.get("t80")?.repeat, "оценка наблюдателя: средний");
+  // С 09.12.2026 урок по оценке наблюдателя считается уроком ниже 70 (ниже 50), причина словами.
+  assert.equal(byKey.get("t75")?.below70, 1);
+  assert.equal(byKey.get("t75")?.reasonText, "по оценке наблюдателя: низкий");
+  assert.equal(byKey.get("t80")?.reasonText, "по оценке наблюдателя: средний");
+  assert.equal(byKey.get("t45")?.reasonText, "по баллам; по оценке наблюдателя: очень низкий");
   assert.equal(byKey.get("t45")?.repeat, "единичный результат");
 });
 
@@ -542,4 +558,167 @@ test("attention: one observer of two decides, not the lesson mean", () => {
   // «Средний» уроку с итогом 70 и выше плюс урок ниже 70: группа Б по обеим причинам.
   const [b] = attentionTeachers([teacherOf("z", [observed(5, 65, 4, "z"), observed(6, 90, 3, "z")])]);
   assert.deepEqual([b.group, b.reason], ["B", "both"]);
+});
+
+// Вторая плашка «наблюдатель: …» у посещения и урока (ТЗ 09.12.2026); вымышленные данные.
+test("visit level labels: 72 of 94 with observer «средний» shows both badges", () => {
+  const visit = { ...make(1, 72, 94), rating: 3, ratingOriginal: "средний", ratingMapped: "Средний" };
+  assert.deepEqual(visitLevelLabels(visit), ["по баллам: высокий", "наблюдатель: средний"]);
+});
+test("visit level labels: no observer rating or self-analysis gives one badge", () => {
+  const visit = { ...make(2, 72, 94), rating: null, ratingOriginal: "", ratingMapped: "" };
+  assert.deepEqual(visitLevelLabels(visit), ["по баллам: высокий"]);
+  assert.deepEqual(visitLevelLabels({ ...make(3, 72, 94), self: true, rating: 3 }), ["по баллам: высокий"]);
+});
+test("observer rating index: old answers mapped, lesson mean rounded to the nearest level", () => {
+  // «низкий» (1) → «Очень низкий», «ниже среднего» (2) → «Низкий».
+  assert.deepEqual([1, 2, 3, 4, 5].map((r) => LEVELS[observerRatingIndex(r)]), LEVELS);
+  assert.equal(observerRatingIndex(null), -1);
+  assert.equal(LEVELS[observerRatingIndex(3.5)], "Высокий");
+  assert.equal(LEVELS[observerRatingIndex(3.4)], "Средний");
+  // Урок с двумя наблюдателями: «высокий» и «средний» → 3,5 → «высокий»; у каждого своя строка.
+  const lesson = lessonObservations([
+    { ...make(4, 80, 100, "a", "L1"), rating: 4 },
+    { ...make(5, 70, 100, "a", "L1"), rating: 3 },
+  ])[0];
+  assert.equal(visitLevelLabels(lesson)[1], "наблюдатель: высокий");
+});
+test("observer rating is read from 12.1 in form 4.1 and from 10.1 in old checklists", () => {
+  const formV41 = JSON.parse(
+    readFileSync(new URL("./defaultSeed.json", import.meta.url), "utf8"),
+  );
+  const directory = {
+    departments: [{ id: "d", name: "Кафедра" }],
+    teachers: [{ id: "a", name: "Учитель Тестовый Тестович", departmentId: "d" }],
+  };
+  const general = { teacher_id: "a", visit_date: "2026-11-20", subject: "Алгебра", class_name: "5А", visit_format: "очно" };
+  const q = formV41.sections.flatMap((s: { questions: { id: string; code: string }[] }) => s.questions)
+    .find((x: { code: string }) => x.code === "12.1");
+  const [withRating, without, old] = buildLessonReport(
+    [
+      { id: 1, created_at: "2026-11-20", general, answers: { [q.id]: "средний" } },
+      { id: 2, created_at: "2026-11-20", general: { ...general, class_name: "6А" }, answers: {} },
+      { id: 3, created_at: "2026-10-20", general: { ...general, visit_date: "2026-10-20" }, answers: { "10.1": "ниже среднего" } },
+    ],
+    formV41,
+    directory,
+    new Date("2026-11-28T12:00:00Z"),
+  ).visits;
+  assert.equal(LEVELS[observerRatingIndex(withRating.rating)], "Средний");
+  assert.equal(observerRatingIndex(without.rating), -1);
+  assert.equal(LEVELS[observerRatingIndex(old.rating)], "Низкий");
+});
+
+// Ограничитель уровня и расхождение от одного уровня (ТЗ 09.12.2026, раздел 6); вымышленные данные.
+const answered = (code: string, answer: string) =>
+  ({ code, title: code, max: 9, value: 3, na: false, reason: "", answer, sourceId: "", optionIds: [], ruleId: "", version: "", status: "scored", method: "direct" });
+const withAnswers = (v: ReportVisit, ...items: ReturnType<typeof answered>[]): ReportVisit => ({
+  ...v,
+  score: { ...v.score, items: [...v.score.items, ...items] },
+});
+const passive62 = answered("6.2", "Вовлечена только часть класса (сильные ученики, лидеры), большая часть остаётся пассивной");
+
+test("6.1: 72 of 94, observer «средний», 6.2 part of class: «средний (ограничен: 6.2)», lesson below 70", () => {
+  const v = withAnswers({ ...make(1, 72, 94, "t1"), rating: 3, ratingMapped: "Средний" }, passive62);
+  assert.equal(Math.round((72 / 94) * 1000) / 10, 76.6);
+  assert.deepEqual(visitLevelLabels(v), ["по баллам: средний (ограничен: 6.2)", "наблюдатель: средний"]);
+  assert.equal(mismatchText(v), "");
+  const [t] = attentionTeachers([teacherOf("t1", [v])]);
+  assert.deepEqual([t.group, t.below70, t.reasonText], ["B", 1, "уровень ограничен: 6.2"]);
+});
+test("6.2: 90 of 100 without limiting answers: «очень высокий», no limit", () => {
+  const v = withAnswers({ ...make(2, 90), rating: 5, ratingMapped: "Очень высокий" }, answered("6.2", "100% обучающихся активно вовлечены в урок"));
+  assert.deepEqual(levelLimitCodes(v), []);
+  assert.equal(LEVELS[effectiveLevelIndex(v)], "Очень высокий");
+});
+test("6.6: limiter switched off gives the levels as before", () => {
+  const v = withAnswers({ ...make(3, 72, 94, "t3"), rating: 4, ratingMapped: "Высокий" }, passive62);
+  LEVEL_LIMIT.enabled = false;
+  try {
+    assert.deepEqual(visitLevelLabels(v), ["по баллам: высокий", "наблюдатель: высокий"]);
+    assert.equal(attentionTeachers([teacherOf("t3", [v])]).length, 0);
+  } finally {
+    LEVEL_LIMIT.enabled = true;
+  }
+  assert.equal(attentionTeachers([teacherOf("t3", [v])]).length, 1);
+});
+test("limiter variants: 9.3, 9.1 (old multi-answer), 4.2; not applicable item does not limit", () => {
+  const base = make(4, 90);
+  assert.deepEqual(levelLimitCodes(withAnswers(base, answered("9.3", "атмосфера на уроке не создана (обучающиеся «занимаются своими делами»)"))), ["9.3"]);
+  assert.deepEqual(
+    levelLimitCodes(withAnswers(base, answered("9.1", "Общение строится в уважительном тоне; Учитель некорректно обращается к учащимся, в том числе присутствует фамильярность"))),
+    ["9.1"],
+  );
+  assert.deepEqual(levelLimitCodes(withAnswers(base, answered("4.2", "допускает предметные ошибки"))), ["4.2"]);
+  assert.deepEqual(levelLimitCodes(withAnswers(base, answered("11.1", "недопустимое поведение"))), ["11.1"]);
+  assert.deepEqual(levelLimitCodes(withAnswers(base, answered("11.1", "допустимое поведение"))), []);
+  assert.deepEqual(levelLimitCodes(withAnswers(base, { ...answered("4.2", "допускает предметные ошибки"), na: true })), []);
+  assert.deepEqual(levelLimitCodes({ ...withAnswers(base, passive62), self: true }), []);
+});
+test("6.7: high by score, observer «средний», no limit: mismatch mark, group B by observer", () => {
+  const v = { ...make(5, 80, 100, "t5"), rating: 3, ratingMapped: "Средний" };
+  assert.equal(mismatchText(v), "расхождение: по баллам высокий, наблюдатель средний");
+  const [t] = attentionTeachers([teacherOf("t5", [v])]);
+  assert.deepEqual([t.group, t.reasonText], ["B", "по оценке наблюдателя: средний"]);
+  assert.equal(discrepancies([v]).filter((f) => f.type === "А").length, 1);
+});
+test("6.8: high by score, observer «низкий»: group A", () => {
+  const v = { ...make(6, 80, 100, "t6"), rating: 2, ratingMapped: "Низкий" };
+  const [t] = attentionTeachers([teacherOf("t6", [v])]);
+  assert.deepEqual([t.group, t.reasonText], ["A", "по оценке наблюдателя: низкий"]);
+});
+test("6.9: «средний» by score, observer «высокий»: mismatch mark, groups unchanged", () => {
+  const v = { ...make(7, 60, 100, "t7"), rating: 4, ratingMapped: "Высокий" };
+  assert.equal(mismatchText(v), "расхождение: по баллам средний, наблюдатель высокий");
+  const other = make(12, 90, 100, "t7", "L12");
+  const [t] = attentionTeachers([teacherOf("t7", [v, other])]);
+  const [before] = attentionTeachers([teacherOf("t7", [{ ...v, rating: null, ratingMapped: "" }, other])]);
+  assert.deepEqual([t.group, t.reason, t.reasonText], ["B", "score", "по баллам"]);
+  assert.deepEqual([before.group, before.reason], [t.group, t.reason]);
+});
+test("6.10: two observers «высокий» and «средний»: rule fires, reason names the observer", () => {
+  const rows = [observed(8, 80, 4, "t8", "L8"), observed(9, 80, 3, "t8", "L8")];
+  const [t] = attentionTeachers([teacherOf("t8", rows)]);
+  assert.equal(t.group, "B");
+  assert.match(t.reasonText, /^по оценке наблюдателя: средний \(Наблюдатель 9/);
+  const [lesson] = lessonObservations(rows);
+  assert.match(mismatchText(lesson), /^расхождение \(Наблюдатель 9.*\): по баллам высокий, наблюдатель средний$/);
+});
+test("6.4: lessons with maximum 94 (grade 2) and 100 (grade 5): one row, mean of shares", () => {
+  const groups = teacherResultGroups([
+    { key: "t9", name: "Учитель", department: "К", rows: [make(10, 85, 94, "t9", "L10"), make(11, 70, 100, "t9", "L11")] },
+  ]);
+  assert.equal(groups.length, 1);
+  assert.equal(groups[0].rows.length, 1);
+  const row = groups[0].rows[0];
+  assert.equal(row.count, 2);
+  assert.ok(Math.abs(row.percent! - ((85 / 94) * 100 + 70) / 2) < 1e-9);
+  assert.equal(row.maximum, 100);
+});
+test("limiter on real form 4.1: 6.2 and 11.1 limit, 4.2 from an observer of another department does not", () => {
+  const form = JSON.parse(readFileSync(new URL("./defaultSeed.json", import.meta.url), "utf8"));
+  const id = (code: string) =>
+    form.sections.flatMap((s: { questions: { id: string; code: string }[] }) => s.questions).find((q: { code: string }) => q.code === code).id;
+  const directory = {
+    departments: [{ id: "m", name: "Кафедра математики" }, { id: "h", name: "Кафедра истории" }],
+    teachers: [
+      { id: "a", name: "Учитель Тестовый Тестович", departmentId: "m" },
+      { id: "o", name: "Наблюдатель Тестовый Тестович", departmentId: "h" },
+    ],
+  };
+  const general = { teacher_id: "a", visit_date: "2026-11-20", subject: "Алгебра", class_name: "5А", visit_format: "очно", visitor_name: "Наблюдатель Тестовый Тестович" };
+  const [passive, errors, discipline] = buildLessonReport(
+    [
+      { id: 1, created_at: "2026-11-20", general, answers: { [id("6.2")]: "Вовлечена только часть класса (сильные ученики, лидеры), большая часть остаётся пассивной" } },
+      { id: 2, created_at: "2026-11-21", general: { ...general, visit_date: "2026-11-21" }, answers: { [id("4.2")]: "допускает предметные ошибки" } },
+      { id: 3, created_at: "2026-11-22", general: { ...general, visit_date: "2026-11-22" }, answers: { [id("11.1")]: "недопустимое поведение" } },
+    ],
+    form,
+    directory,
+    new Date("2026-11-28T12:00:00Z"),
+  ).visits;
+  assert.deepEqual(levelLimitCodes(passive), ["6.2"]);
+  assert.deepEqual(levelLimitCodes(errors), []);
+  // 11.1 «Дисциплина» без баллов: ответ берётся из формы.
+  assert.deepEqual(levelLimitCodes(discipline), ["11.1"]);
 });
