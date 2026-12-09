@@ -1678,3 +1678,334 @@ test("правка: «Другое: текст» раскладывается д
   assert.equal(versions[0].answers[v41Q("12.2").id], undefined);
   assert.equal(versions[1].answers[v41Q("12.2").id], "Новый");
 });
+
+// ---- Онлайн-чек-лист и чек-лист тьютора (ТЗ 09.12.2026): вымышленные учителя и ответы. ----
+import { normalizeSavedChecklist } from "./normalizeChecklist.ts";
+import {
+  RUBRIC_ONLINE_VERSION,
+  ONLINE_HOMEWORK_SUBJECTS,
+  tutorScore,
+  tutorRecords,
+  filterTutorRecords,
+  tutorExcelRows,
+} from "./visitChecklistReport.ts";
+import { selectReportRows, lessonFormatText, onlineItemStats } from "./reportPresentation.ts";
+import {
+  generalForSubmit,
+  usesOnlineChecklist,
+  visibleLessonVisitChecklist,
+} from "./publicForm.ts";
+import defaultSeedJson from "./defaultSeed.json" with { type: "json" };
+
+const formAll = normalizeSavedChecklist(structuredClone(formV41))!;
+const onlineQ = (code: string) =>
+  formAll.onlineSections!.flatMap((s) => s.questions).find((q) => q.code === code)!;
+type OnlineCriterion = {
+  code: string;
+  kind: string;
+  options?: { id: string; label: string }[];
+  answer_map?: Record<string, number | string>;
+};
+const onlineCriteria = rubricV41Json.online.criteria as unknown as OnlineCriterion[];
+/** Онлайн-чек-лист: по каждому пункту вариант с наибольшим баллом, у пунктов без баллов первый вариант. */
+const maxAnswersOnline = (
+  over: Record<string, string | string[]> = {},
+): LessonVisitResponseRow["answers"] => {
+  const byCode: Record<string, string | string[]> = {};
+  for (const q of formAll.onlineSections!.flatMap((s) => s.questions)) {
+    if (q.type === "text") continue;
+    const c = onlineCriteria.find((x) => x.code === q.code)!;
+    let label = q.options[0];
+    if (c.answer_map) {
+      const best = Object.entries(c.answer_map)
+        .filter(([, v]) => typeof v === "number")
+        .sort((a, b) => (b[1] as number) - (a[1] as number))[0][0];
+      label = c.options!.find((o) => o.id === best)!.label;
+    }
+    byCode[q.code] = q.type === "checkbox" ? [label] : label;
+  }
+  // 3.6: дифференциация предусмотрена (6 из 6), 4.2: глубокие знания.
+  Object.assign(byCode, over);
+  return Object.fromEntries(Object.entries(byCode).map(([code, a]) => [onlineQ(code).id, a]));
+};
+const online = (
+  over: Record<string, string | string[]> = {},
+  context: Parameters<typeof directLessonScore>[2] = {},
+) =>
+  directLessonScore(formAll, maxAnswersOnline(over), {
+    date: "2026-12-10",
+    subject: "Английский язык",
+    className: "7А",
+    ...context,
+  });
+
+test("онлайн-форма: 20 пунктов с баллами, сумма 100, формулировки из приложения, ответы под своими id", () => {
+  const scored = onlineCriteria.filter((c) => c.kind === "scored");
+  assert.equal(scored.length, 20);
+  assert.equal(
+    (rubricV41Json.online.criteria as unknown as { kind: string; max_score: number }[])
+      .filter((c) => c.kind === "scored")
+      .reduce((s, c) => s + c.max_score, 0),
+    100,
+  );
+  assert.equal(rubricV41Json.online.rubric_version, "pulse-100-online-2026-12");
+  assert.ok(onlineQ("1.2").text.startsWith("Техническое качество трансляции"));
+  assert.deepEqual(onlineQ("5.2").options.length, 4);
+  assert.equal(onlineQ("3.9").type, "checkbox");
+  assert.equal(onlineQ("3.10").type, "radio");
+  assert.ok(formAll.onlineSections!.flatMap((s) => s.questions).every((q) => q.id.startsWith("qo_")));
+  // Форма 4.1 в проекте не меняется.
+  assert.deepEqual(formAll.sections, formV41.sections);
+});
+
+test("тест 1: «очно» показывает форму 4.1, чек-лист от 05.12 считается как раньше", () => {
+  const general = { visit_format: "очно" };
+  const shown = visibleLessonVisitChecklist(formAll, general, directory);
+  assert.deepEqual(shown.sections, formV41.sections);
+  assert.ok(!shown.generalFields.some((f) => f.id === "lesson_record_link" || f.id === "lesson_module"));
+  assert.equal(usesOnlineChecklist(formAll, { visit_format: "Самоанализ" }), false);
+  const answers = maxAnswersV41({ "3.6": "дифференцированность заданий предусмотрена" });
+  const context = { date: "2026-12-05", subject: "История", className: "8Б" };
+  const before = directLessonScore(formV41, answers, context);
+  const after = directLessonScore(formAll, answers, context);
+  assert.deepEqual(after, before);
+  assert.equal(after.items[0].version, RUBRIC_V41_VERSION);
+  // 4.1 на истории учитывает 10.1, как раньше.
+  assert.equal(item(after, "3.8").na, false);
+  // Прежний онлайн-урок, заполненный по форме 4.1, остаётся на правилах 4.1.
+  const oldOnline: LessonVisitResponseRow = {
+    id: 40,
+    created_at: "2026-12-01",
+    general: { teacher_id: "a", visit_date: "2026-12-01", visit_format: "онлайн", subject: "История", class_name: "8Б" },
+    answers,
+  };
+  const visit = buildLessonReport([oldOnline], formAll, directory, new Date("2026-12-09T12:00:00Z")).visits[0];
+  assert.equal(visit.online, true);
+  assert.equal(visit.score.items[0].version, RUBRIC_V41_VERSION);
+});
+
+test("тест 2: «онлайн», все ответы на максимум, английский язык: 100 из 100, очень высокий", () => {
+  const score = online();
+  assert.deepEqual(score.missing, []);
+  assert.equal(score.max, 100);
+  assert.equal(score.total, 100);
+  for (const i of score.items) {
+    assert.equal(i.version, RUBRIC_ONLINE_VERSION);
+    assert.equal(i.method, "form");
+  }
+  assert.equal(LEVEL_NAMES[levelOf(score.total!)], "Очень высокий");
+  // В аналитике 5.3.2 идёт строкой «5.3», домашнее задание 10.1 строкой «3.8», как в 4.1.
+  assert.equal(item(score, "5.3").max, 9);
+  assert.equal(item(score, "3.8").max, 2);
+  assert.deepEqual(
+    score.items.map((i) => i.code).sort(),
+    v41().items.map((i) => i.code).sort(),
+  );
+});
+
+test("тест 3: «онлайн», история: 10.1 не учитывается, итог от 98", () => {
+  const score = online({}, { subject: "История" });
+  assert.equal(item(score, "3.8").na, true);
+  assert.match(item(score, "3.8").reason, /онлайн-урок/);
+  assert.equal(score.max, 98);
+  assert.equal(score.total, 98);
+  // Ответ наблюдателя на 10.1 сохраняется.
+  assert.equal(item(score, "3.8").answer, "задание дано в достаточном объёме, дан инструктаж по выполнению");
+  // Список предметов правила 10.1.
+  for (const subject of ONLINE_HOMEWORK_SUBJECTS) {
+    assert.equal(item(online({}, { subject }), "3.8").na, false, subject);
+  }
+  for (const subject of ["Литература", "Информатика", "Французский язык", "Физика"]) {
+    assert.equal(item(online({}, { subject }), "3.8").na, true, subject);
+  }
+});
+
+test("тест 4: уровни 5.2, 5.3.2, 3.5 считаются по варианту", () => {
+  const score = online({
+    "5.2": "эмоциональная: «понравилось / не понравилось», настроение",
+    "5.3.2": "формально или один раз, результаты не обсуждались",
+    "3.5": "связь упомянута вскользь",
+  });
+  assert.equal(item(score, "5.2").value, 1);
+  assert.equal(item(score, "5.3").value, 3);
+  assert.equal(item(score, "3.5").value, 1);
+  assert.equal(score.total, 100 - 2 - 6 - 2);
+  // 5.1 как в 4.1: обе отметки 4, не организована 0.
+  assert.equal(
+    item(online({ "5.1": ["обратная связь конкретная, развивающая", "обратная связь дается формально"] }), "5.1").value,
+    4,
+  );
+  assert.equal(item(online({ "5.1": ["обратная связь не была организована"] }), "5.1").value, 0);
+});
+
+test("тест 5: отметки 5.3.1 и пункты 3.8-3.10 на итог не влияют", () => {
+  const base = online();
+  const more = online({
+    "5.3.1": ["фронтальный опрос", "тестирование (в т.ч. онлайн-тесты, квизы)", "другое: квиз в чате"],
+    "3.8": "не используется",
+    "3.9": ["специальные приёмы активизации не использовались"],
+    "3.10": "не использовались",
+    "1.2": "неудовлетворительное",
+  });
+  assert.equal(more.total, base.total);
+  assert.equal(more.max, base.max);
+});
+
+test("исключения 4.1 действуют и в онлайн-чек-листе", () => {
+  assert.equal(item(online({}, { subject: "Физическая культура" }), "3.6").na, true);
+  assert.equal(item(online({}, { className: "2Б" }), "3.6").na, true);
+  const leader = online({}, { teacherDepartment: "Кафедра лидерства", subject: "Математика" });
+  assert.equal(item(leader, "3.6").na, true);
+  assert.equal(item(leader, "3.8").na, true);
+  const other = online({}, { teacherDepartment: "Кафедра словесности", observerDepartment: "Кафедра естественных наук" });
+  assert.equal(item(other, "4.2").na, true);
+});
+
+const onlineResponse = (
+  id: number,
+  format: string,
+  over: Record<string, string> = {},
+): LessonVisitResponseRow => ({
+  id,
+  created_at: "2026-12-10",
+  general: {
+    teacher_id: "a",
+    visit_date: "2026-12-08",
+    visit_format: format,
+    subject: "Английский язык",
+    class_name: `7${id}`,
+    visitor_name: "Петров Пётр Петрович",
+    ...over,
+  },
+  answers: maxAnswersOnline(),
+});
+
+test("тест 6: «просмотр записи» сохраняется и виден в аналитике и выгрузке", () => {
+  const general = {
+    visit_format: "просмотр записи",
+    lesson_record_link: "https://example.org/rec",
+    lesson_module: "Модуль 2, неделя 3",
+  };
+  const shown = visibleLessonVisitChecklist(formAll, general, directory);
+  assert.equal(shown.sections, formAll.onlineSections);
+  assert.ok(shown.generalFields.some((f) => f.id === "lesson_record_link"));
+  const sent = generalForSubmit(formAll, general);
+  assert.equal(sent.visit_format, "просмотр записи");
+  assert.equal(sent.checklist_form, "online");
+  assert.equal(sent.lesson_record_link, "https://example.org/rec");
+  // При «очно» онлайн-поля не отправляются.
+  const offline = generalForSubmit(formAll, { ...general, visit_format: "очно" });
+  assert.equal(offline.lesson_record_link, undefined);
+  assert.equal(offline.checklist_form, undefined);
+  const report = buildLessonReport(
+    [onlineResponse(1, "просмотр записи"), onlineResponse(2, "онлайн (подключение к трансляции)")],
+    formAll,
+    directory,
+    new Date("2026-12-20T12:00:00Z"),
+  );
+  const [rec, live] = report.visits;
+  assert.equal(rec.online && rec.recording, true);
+  assert.equal(live.online && !live.recording, true);
+  assert.equal(lessonFormatText(rec), "онлайн, просмотр записи");
+  assert.equal(lessonFormatText(live), "онлайн");
+  assert.equal(rec.score.total, 100);
+  assert.equal(rec.rating, live.rating);
+  assert.ok(rec.rating != null, "общая оценка 11.1 читается как прежняя 10.1");
+});
+
+test("тест 7: фильтр «Очные / Онлайн / Все»: очные и онлайн вместе дают «Все»", () => {
+  const offline = (id: number, cls: string): LessonVisitResponseRow => ({
+    id,
+    created_at: "2026-12-10",
+    general: { teacher_id: "b", visit_date: "2026-12-08", visit_format: "очно", subject: "История", class_name: cls },
+    answers: maxAnswersV41(),
+  });
+  const rows = [
+    onlineResponse(1, "просмотр записи"),
+    onlineResponse(2, "онлайн (подключение к трансляции)"),
+    offline(3, "9А"),
+    offline(4, "9Б"),
+    offline(5, "9В"),
+    { ...offline(6, "9В"), general: { ...offline(6, "9В").general, visit_format: "Самоанализ", teacher_id: "b" } },
+  ];
+  const report = buildLessonReport(rows, formAll, directory, new Date("2026-12-20T12:00:00Z"));
+  const lessons = (format: string) =>
+    lessonObservations(selectReportRows(report.visits, { format })).length;
+  assert.equal(lessons(""), 5);
+  assert.equal(lessons("online"), 2);
+  assert.equal(lessons("offline"), 3);
+  assert.equal(lessons("online") + lessons("offline"), lessons(""));
+  // Онлайн-пункты 3.8-3.10 и 5.3.1 считаются только по онлайн-урокам.
+  const stats = onlineItemStats(
+    report.visits,
+    new Map(rows.map((r) => [r.id, r.answers])),
+    formAll.onlineSections,
+  );
+  assert.deepEqual(stats.map((s) => s.code), ["3.8", "3.9", "3.10", "5.3.1"]);
+  assert.ok(stats.every((s) => s.answered === 2));
+});
+
+test("тест 9: варианта «самоанализ» в онлайн-чек-листе нет", () => {
+  const texts = formAll.onlineSections!.flatMap((s) => s.questions).flatMap((q) => [q.text, ...q.options]);
+  assert.ok(!texts.some((t) => /самоанализ/i.test(t)));
+  assert.equal(usesOnlineChecklist(formAll, { visit_format: "Самоанализ" }), false);
+  const tutor = (defaultSeedJson as unknown as { tutorChecklist: LessonVisitChecklistConfig }).tutorChecklist;
+  const format = tutor.generalFields.find((f) => f.id === "visit_format")!;
+  assert.deepEqual(format.options, ["онлайн (подключение к трансляции)", "просмотр записи"]);
+});
+
+const tutorForm = (defaultSeedJson as unknown as { tutorChecklist: LessonVisitChecklistConfig }).tutorChecklist;
+const tutorAnswers = (over: Record<string, string> = {}) => {
+  const qs = tutorForm.sections.flatMap((s) => s.questions);
+  const byCode: Record<string, string> = {
+    "1.1": "камеры включены у всех / большинства обучающихся",
+    "1.2": "обучающиеся в кадре, сидят за рабочим местом, поза рабочая",
+    "1.3": "внешний вид опрятный, соответствует учебной обстановке",
+    "1.4": "достаточное освещение, изображение чёткое",
+    "1.5": "Замечаний нет.",
+    ...over,
+  };
+  return Object.fromEntries(Object.entries(byCode).map(([c, v]) => [qs.find((q) => q.code === c)!.id, v]));
+};
+
+test("тест 8: чек-лист тьютора: 12 из 12 = 100; 1.3 и 1.4 «оценить невозможно»: итог от 8", () => {
+  assert.equal(tutorForm.kind, "tutor");
+  assert.equal(normalizeSavedChecklist(tutorForm), tutorForm);
+  const full = tutorScore(tutorForm, tutorAnswers());
+  assert.equal(full.points, 12);
+  assert.equal(full.max, 12);
+  assert.equal(full.percent, 100);
+  assert.equal(full.level, "Очень высокий");
+  const partial = tutorScore(
+    tutorForm,
+    tutorAnswers({
+      "1.3": "оценить невозможно (камеры выключены / низкое качество изображения)",
+      "1.4": "оценить невозможно",
+      "1.1": "камеры включены частично",
+    }),
+  );
+  assert.equal(partial.max, 8);
+  assert.equal(partial.points, 6);
+  assert.equal(partial.percent, 75);
+  assert.equal(partial.level, "Высокий");
+  // Таблица и выгрузка: фильтр по дате и классу, баллы по пунктам, итог и замечания.
+  const rows: LessonVisitResponseRow[] = [
+    { id: 1, created_at: "", general: { visit_date: "2026-12-08", class_name: "7А", subject: "Английский язык", teacher_id: "a", tutor_name: "Тьютор Один", visit_format: "просмотр записи" }, answers: tutorAnswers() },
+    { id: 2, created_at: "", general: { visit_date: "2026-12-09", class_name: "8Б", subject: "История", teacher_id: "b", tutor_name: "Тьютор Два", visit_format: "онлайн (подключение к трансляции)" }, answers: tutorAnswers({ "1.4": "оценить невозможно" }) },
+  ];
+  const records = tutorRecords(rows, tutorForm, directory);
+  assert.equal(records[0].id, 2);
+  assert.equal(records[1].teacher, "Иванова Анна Ивановна");
+  assert.equal(records[1].recording, true);
+  assert.equal(filterTutorRecords(records, { className: "7А" }).length, 1);
+  assert.equal(filterTutorRecords(records, { from: "2026-12-09" }).length, 1);
+  const sheet = tutorExcelRows(records);
+  assert.deepEqual(sheet[0].slice(8, 12), ["1.1 балл", "1.2 балл", "1.3 балл", "1.4 балл"]);
+  assert.deepEqual(sheet[1].slice(8, 15), [4, 4, 2, "н/п", 10, 10, 100]);
+  // Итоги учителей считаются только по чек-листам посещения: ответы тьютора туда не попадают.
+  const at = new Date("2026-12-20T12:00:00Z");
+  const lesson = onlineResponse(5, "онлайн (подключение к трансляции)");
+  const alone = buildLessonReport([lesson], formAll, directory, at);
+  assert.equal(alone.teachers.find((t) => t.key === reportPersonKey("Иванова Анна Ивановна"))!.visits.length, 1);
+  assert.equal(alone.visits[0].score.total, 100);
+});

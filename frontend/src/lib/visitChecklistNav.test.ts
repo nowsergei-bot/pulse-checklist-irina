@@ -22,8 +22,11 @@ describe('visit checklist cabinet menu branch', () => {
     const base = visitChecklistNavItems();
     assert.deepEqual(
       base.map((item) => item.title),
-      ['Чек-лист', 'Моя обратная связь', 'График посещения'],
+      ['Чек-лист', 'Чек-лист феноменального урока', 'Чек-лист тьютора', 'Моя обратная связь', 'График посещения'],
     );
+    assert.equal(base.find((item) => item.title === 'Чек-лист тьютора')?.to, '/cabinet/feedback/form?form=tutor');
+    assert.equal(isVisitChecklistNavItemCurrent('/cabinet/feedback/form', '/cabinet/feedback/form?form=tutor', '?form=tutor'), true);
+    assert.equal(isVisitChecklistNavItemCurrent('/cabinet/feedback/form', VISIT_CHECKLIST_FORM_PATH, '?form=tutor'), false);
     assert.equal(base.find((item) => item.title === 'Чек-лист')?.to, VISIT_CHECKLIST_FORM_PATH);
     assert.equal(base.find((item) => item.title === 'График посещения')?.to, LESSON_VISIT_SCHEDULE_PATH);
     assert.equal(LESSON_VISIT_SCHEDULE_PATH, '/cabinet/feedback/schedule');

@@ -48,6 +48,8 @@ import {
   schoolAverage,
   scorePercent,
   selectReportRows,
+  lessonFormatText,
+  onlineItemStats,
   shortName,
   teacherResultGroups,
   UNIT_FILTER_NOT_DEFINED,
@@ -120,7 +122,9 @@ type Props = {
 const dateText = (date: string) =>
   date ? date.split("-").reverse().join(".") : "Дата не указана";
 const lessonText = (v: ReportVisit) =>
-  `${shortName(v.teacher)} · ${dateText(v.date)} · ${v.subject} · ${v.className}`;
+  `${shortName(v.teacher)} · ${dateText(v.date)} · ${v.subject} · ${v.className}${
+    lessonFormatText(v) ? ` · ${lessonFormatText(v)}` : ""
+  }`;
 /** Используется и в аналитике феноменальных уроков. */
 export function Badge({
   percent,
@@ -1676,6 +1680,7 @@ export default function VisitChecklistReportDashboard({
     to = params.get("reportTo") || report.week.end;
   const department = params.get("reportDepartment") || "",
     search = params.get("reportSearch") || "",
+    visitFormat = params.get("reportFormat") || "",
     level = params.get("reportLevel") || "",
     criterionCode = params.get("reportCriterion") || "";
   const page = Math.max(
@@ -1719,6 +1724,7 @@ export default function VisitChecklistReportDashboard({
     teacher,
     search,
     group: resultGroup,
+    format: visitFormat,
   });
   const periodRows =
     period === "all"
@@ -1901,6 +1907,13 @@ export default function VisitChecklistReportDashboard({
       };
     });
   const priorities = growthCriteria(criteria);
+  // Онлайн-пункты без баллов (3.8-3.10, 5.3.1): отдельно, только по онлайн-урокам в выбранных фильтрах.
+  const onlineItems = onlineItemStats(
+    rows,
+    new Map(responses.map((r) => [r.id, r.answers])),
+    checklist.onlineSections,
+  );
+  const onlineItemsAnswered = onlineItems.some((i) => i.answered > 0);
   // Переход из «Зон роста» сводки директора: уроки, где пункт набран не полностью, сначала самые слабые.
   const criterionQuestion = criterionCode
     ? checklist.sections
@@ -2078,6 +2091,23 @@ export default function VisitChecklistReportDashboard({
         </tr>
       ))}
     </Table>
+  );
+  const renderOnlineItems = () => (
+    <section style={{ marginTop: "1.25rem" }} aria-label="Пункты онлайн-чек-листа">
+      <h3>Пункты онлайн-чек-листа (только онлайн-уроки)</h3>
+      <Table headers={["Пункт", "Вариант", "Чек-листов", "Доля"]}>
+        {onlineItems.flatMap((item) =>
+          item.options.map((o, index) => (
+            <tr key={`${item.code}-${o.label}`}>
+              <td>{index === 0 ? `${item.code} ${item.title}` : ""}</td>
+              <td>{o.label}</td>
+              <td>{o.count}</td>
+              <td>{item.answered ? `${Math.round((o.count / item.answered) * 100)}%` : "нет ответов"}</td>
+            </tr>
+          )),
+        )}
+      </Table>
+    </section>
   );
   const renderSupport = (list: typeof support) => (
     <Table
@@ -2379,6 +2409,8 @@ export default function VisitChecklistReportDashboard({
           Дата: v.date,
           Предмет: v.subject,
           Класс: v.className,
+          Формат: v.online ? "Онлайн" : "Очно",
+          "Просмотр записи": v.recording ? "да" : "",
           Итог: v.score.total,
           Максимум: v.score.max,
           Доля: scorePercent(v),
@@ -2415,6 +2447,8 @@ export default function VisitChecklistReportDashboard({
             Учитель: v.teacher,
             Наблюдатель: v.visitor,
             Самоанализ: v.self,
+            Формат: v.self ? "" : v.online ? "Онлайн" : "Очно",
+            "Просмотр записи": v.recording ? "да" : "",
             Пункт: i.code,
             Балл: i.value,
             Максимум: i.max,
@@ -2432,6 +2466,8 @@ export default function VisitChecklistReportDashboard({
           Учитель: v.teacher,
           Дата: v.date,
           Наблюдатель: v.visitor,
+          Формат: v.self ? "" : v.online ? "Онлайн" : "Очно",
+          "Просмотр записи": v.recording ? "да" : "",
           "Общие выводы": v.feedback,
           "Что я возьму с собой": v.practice === v.feedback ? "" : v.practice,
           Изменено: v.editedAt ? editedAtText(v.editedAt) : "",
@@ -2447,6 +2483,19 @@ export default function VisitChecklistReportDashboard({
           Уроков: c.count,
         })),
       );
+      if (onlineItemsAnswered)
+        sheet(
+          "Онлайн-пункты",
+          onlineItems.flatMap((item) =>
+            item.options.map((o) => ({
+              Пункт: item.code,
+              Название: item.title,
+              Вариант: o.label,
+              "Чек-листов": o.count,
+              "Онлайн-чек-листов с ответом": item.answered,
+            })),
+          ),
+        );
       sheet(
         "Результаты учителей",
         teacherResultRows.map((t) => ({
@@ -2615,6 +2664,17 @@ export default function VisitChecklistReportDashboard({
                 </select>
               </label>
             )}
+            <label>
+              Формат{" "}
+              <select
+                value={visitFormat}
+                onChange={(e) => update({ reportFormat: e.target.value })}
+              >
+                <option value="">Все</option>
+                <option value="offline">Очные</option>
+                <option value="online">Онлайн</option>
+              </select>
+            </label>
             <label>
               Тип итога{" "}
               <select
@@ -3172,7 +3232,10 @@ export default function VisitChecklistReportDashboard({
               })}
             </Table>
           ) : view === "criteria" ? (
-            renderCriteria(paged(criteria))
+            <>
+              {renderCriteria(paged(criteria))}
+              {onlineItemsAnswered && renderOnlineItems()}
+            </>
           ) : view === "priorities" ? (
             <>
               {renderCriteria(paged(priorities), true)}

@@ -448,6 +448,8 @@ export function selectReportRows(
     teacher?: string | null;
     search?: string;
     group?: string;
+    /** «offline» очные, «online» онлайн (трансляция и просмотр записи), пусто: все. */
+    format?: string;
   },
 ) {
   const base = rows.filter(
@@ -463,6 +465,9 @@ export function selectReportRows(
   const selected = lessonObservations(base).filter((lesson) => {
     const observations = base.filter((v) => !v.self && key(v) === key(lesson));
     if (!observations.some(matches)) return false;
+    // Урок онлайн, если хотя бы одно наблюдение онлайн; поэтому очные и онлайн вместе дают «Все».
+    if (filters.format === "online" && !observations.some((v) => v.online)) return false;
+    if (filters.format === "offline" && observations.some((v) => v.online)) return false;
     if (filters.group === "full")
       return (
         lesson.score.total != null &&
@@ -487,7 +492,9 @@ export function selectReportRows(
       ? (v.linkedLessonId != null
           ? ids.has(v.linkedLessonId)
           : keys.has(key(v))) ||
-        ((!filters.group || filters.group === "all") && matches(v))
+        ((!filters.group || filters.group === "all") &&
+          filters.format !== "online" &&
+          matches(v))
       : ids.has(v.id),
   );
 }
@@ -1298,4 +1305,59 @@ export function veryHighTeachers<
     out.push({ ...teacher, average, fullLessons, single: fullLessons <= 1 });
   }
   return out;
+}
+
+/** Подпись формата урока в списках и выгрузке: «онлайн» или «онлайн, просмотр записи»; у очного пусто. */
+export function lessonFormatText(v: { online?: boolean; recording?: boolean }): string {
+  return v.recording ? "онлайн, просмотр записи" : v.online ? "онлайн" : "";
+}
+
+/** Пункты только онлайн-чек-листа без баллов: в аналитике отдельно, по онлайн-урокам. */
+export const ONLINE_ONLY_ITEM_CODES = ["3.8", "3.9", "3.10", "5.3.1"];
+
+export type OnlineItemStat = {
+  code: string;
+  title: string;
+  multiple: boolean;
+  /** Онлайн-чек-листов с ответом на пункт. */
+  answered: number;
+  options: { label: string; count: number }[];
+};
+
+/**
+ * Распределение ответов на онлайн-пункты 3.8-3.10 и 5.3.1 по онлайн-чек-листам (без самоанализов).
+ * «Другое: текст» считается в варианте «другое».
+ */
+export function onlineItemStats(
+  rows: { id: number; online?: boolean; self: boolean }[],
+  answersById: Map<number, Record<string, string | string[]>>,
+  onlineSections: { questions: { id: string; code: string; text: string; type: string; options: string[] }[] }[] | undefined,
+): OnlineItemStat[] {
+  const questions = (onlineSections || [])
+    .flatMap((s) => s.questions)
+    .filter((q) => ONLINE_ONLY_ITEM_CODES.includes(q.code));
+  const online = rows.filter((v) => v.online && !v.self);
+  return questions.map((q) => {
+    const counts = new Map(q.options.map((o) => [o, 0]));
+    let answered = 0;
+    for (const v of online) {
+      const raw = answersById.get(v.id)?.[q.id];
+      const list = (Array.isArray(raw) ? raw : raw ? [raw] : []).map(String).filter(Boolean);
+      if (!list.length) continue;
+      answered += 1;
+      for (const value of list) {
+        const option =
+          q.options.find((o) => o === value) ||
+          q.options.find((o) => o.toLowerCase().startsWith("другое") && value.toLowerCase().startsWith(`${o.toLowerCase()}:`));
+        if (option) counts.set(option, (counts.get(option) || 0) + 1);
+      }
+    }
+    return {
+      code: q.code,
+      title: q.text,
+      multiple: q.type === "checkbox",
+      answered,
+      options: q.options.map((label) => ({ label, count: counts.get(label) || 0 })),
+    };
+  });
 }

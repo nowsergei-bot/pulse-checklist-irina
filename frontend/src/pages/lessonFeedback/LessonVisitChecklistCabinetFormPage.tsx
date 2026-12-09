@@ -41,6 +41,8 @@ import {
   PHENOMENON_COMMENTS_ID,
   PHENOMENON_COMMENTS_TITLE,
   PHENOMENON_FORM_TOKEN,
+  TUTOR_FORM_TOKEN,
+  TUTOR_CHECKLIST_TITLE,
   PHENOMENON_GENERAL_LABELS,
   PHENOMENON_ITEMS,
   PHENOMENON_LEVEL_LABELS,
@@ -119,6 +121,13 @@ import {
 import { Link, useSearchParams } from 'react-router-dom';
 import { PHENOMENON_CHECKLIST_NAV_TITLE, PHENOMENON_CHECKLIST_PATH } from '../../lib/visitChecklistNav';
 import { LessonVisitChecklistForm } from '../LessonVisitChecklistPublicPage';
+import {
+  filterTutorRecords,
+  tutorExcelRows,
+  tutorRecords,
+  type TutorRecord,
+} from '../../lib/lessonVisitChecklist/visitChecklistReport';
+import type { LessonVisitChecklistConfig } from '../../lib/lessonVisitChecklist/types';
 
 export default function LessonVisitChecklistCabinetFormPage() {
   const [searchParams] = useSearchParams();
@@ -127,6 +136,7 @@ export default function LessonVisitChecklistCabinetFormPage() {
       <PhenomenonChecklistPage embedded />
     );
   }
+  if (searchParams.get('form') === 'tutor') return <TutorChecklistPage />;
   return <MainCabinetForm />;
 }
 
@@ -180,6 +190,186 @@ function MainCabinetForm() {
         embedded
       />
     </>
+  );
+}
+
+// --- Чек-лист тьютора: онлайн-урок ---------------------------------------------
+
+/**
+ * Страница кабинета: форма тьютора (тот же движок, что основной чек-лист) и, для группы аналитики
+ * основного чек-листа, таблица заполненных чек-листов с фильтром по дате и классу и выгрузкой в Excel.
+ * Результат тьютора в итог урока и среднее учителя не входит.
+ */
+function TutorChecklistPage() {
+  const { user } = useCabinetProfile();
+  const [tab, setTab] = useState<'form' | 'results'>('form');
+  const [records, setRecords] = useState<TutorRecord[] | null>(null);
+  useDocumentTitle(TUTOR_CHECKLIST_TITLE);
+
+  // Таблица видна только тем, кому сервер отдаёт ответы (группа аналитики основного чек-листа).
+  useEffect(() => {
+    if (!user) return;
+    let cancelled = false;
+    void (async () => {
+      try {
+        const form = await getPublicLessonVisitForm(TUTOR_FORM_TOKEN);
+        const rows = await listLessonVisitResponses(form.project.id);
+        if (cancelled) return;
+        const directory = resolvePublicLessonVisitDirectory(null, defaultLessonVisitDirectory());
+        setRecords(tutorRecords(rows, form.checklist as LessonVisitChecklistConfig, directory));
+      } catch {
+        if (!cancelled) setRecords(null);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [user, tab]);
+
+  return (
+    <>
+      {records ? (
+        <div className="lf-visit-form">
+          <div className="public-form-stack">
+            <div className="card public-form-glass-card">
+              <h1 style={{ marginTop: 0 }}>{TUTOR_CHECKLIST_TITLE}</h1>
+              <div className="public-choice-row ph-inline-row" style={{ marginTop: '0.75rem' }} role="tablist">
+                <button type="button" role="tab" aria-selected={tab === 'form'} className={`public-choice-btn${tab === 'form' ? ' is-selected' : ''}`} style={{ width: 'auto' }} onClick={() => setTab('form')}>
+                  Форма
+                </button>
+                <button type="button" role="tab" aria-selected={tab === 'results'} className={`public-choice-btn${tab === 'results' ? ' is-selected' : ''}`} style={{ width: 'auto' }} onClick={() => setTab('results')}>
+                  Результаты ({records.length})
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      ) : null}
+      {tab === 'results' && records ? (
+        <div className="lf-visit-form">
+          <TutorResultsTable records={records} />
+        </div>
+      ) : (
+        <LessonVisitChecklistForm token={TUTOR_FORM_TOKEN} embedded />
+      )}
+    </>
+  );
+}
+
+export function TutorResultsTable({ records }: { records: TutorRecord[] }) {
+  const [from, setFrom] = useState('');
+  const [to, setTo] = useState('');
+  const [className, setClassName] = useState('');
+  const [limit, setLimit] = useState(PAGE_SIZE);
+  const [busy, setBusy] = useState(false);
+  const classes = useMemo(
+    () => [...new Set(records.map((r) => r.className).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'ru', { numeric: true })),
+    [records],
+  );
+  const filtered = useMemo(() => filterTutorRecords(records, { from, to, className }), [records, from, to, className]);
+  const codes = records[0]?.score.items.map((i) => i.code) ?? ['1.1', '1.2', '1.3', '1.4'];
+
+  const exportXlsx = async () => {
+    setBusy(true);
+    try {
+      await downloadAoaXlsx(`Чек-листы_тьютора_${from || 'все'}_${to || 'даты'}.xlsx`, [
+        { name: 'Чек-листы тьютора', rows: tutorExcelRows(filtered) },
+      ]);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="public-form-stack">
+      <div className="card public-form-glass-card">
+        <strong className="public-question-title">Заполненные чек-листы тьютора</strong>
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.65rem', alignItems: 'flex-end', marginTop: '0.75rem' }}>
+          <label>
+            <span className="muted" style={{ display: 'block', fontSize: '0.82rem' }}>С даты</span>
+            <input className="field" type="date" value={from} onChange={(e) => setFrom(e.target.value)} />
+          </label>
+          <label>
+            <span className="muted" style={{ display: 'block', fontSize: '0.82rem' }}>По дату</span>
+            <input className="field" type="date" value={to} onChange={(e) => setTo(e.target.value)} />
+          </label>
+          <label style={{ minWidth: '9rem' }}>
+            <span className="muted" style={{ display: 'block', fontSize: '0.82rem' }}>Класс</span>
+            <select className="field" value={className} onChange={(e) => setClassName(e.target.value)}>
+              <option value="">Все классы</option>
+              {classes.map((c) => (
+                <option key={c} value={c}>
+                  {c}
+                </option>
+              ))}
+            </select>
+          </label>
+          <button type="button" className="btn primary" disabled={busy || !filtered.length} onClick={() => void exportXlsx()}>
+            {busy ? 'Выгрузка…' : 'Выгрузить в Excel'}
+          </button>
+        </div>
+        <p className="muted" style={{ marginTop: '0.6rem' }}>
+          Чек-листов: {filtered.length}. Результат тьютора не входит в итог урока и в оценку педагога.
+        </p>
+        {filtered.length ? (
+          <div className="ph-table-wrap" style={{ overflowX: 'auto', marginTop: '0.5rem' }}>
+            <table className="ph-table">
+              <thead>
+                <tr>
+                  <th>Дата</th>
+                  <th>Класс</th>
+                  <th>Предмет</th>
+                  <th>Педагог</th>
+                  <th>Тьютор</th>
+                  {codes.map((c) => (
+                    <th key={c} title={records[0]?.score.items.find((i) => i.code === c)?.title}>
+                      {c}
+                    </th>
+                  ))}
+                  <th>Итог</th>
+                  <th>Уровень</th>
+                  <th>Замечания</th>
+                </tr>
+              </thead>
+              <tbody>
+                {filtered.slice(0, limit).map((r) => (
+                  <tr key={r.id}>
+                    <td>{formatPhenomenonDate(r.date)}</td>
+                    <td>{r.className}</td>
+                    <td>{r.subject}</td>
+                    <td style={{ minWidth: '10rem' }}>{r.teacher}</td>
+                    <td style={{ minWidth: '10rem' }}>
+                      {r.tutor}
+                      {r.recording ? <div className="muted" style={{ fontSize: '0.8rem' }}>просмотр записи</div> : null}
+                    </td>
+                    {codes.map((c) => {
+                      const item = r.score.items.find((i) => i.code === c);
+                      return (
+                        <td key={c} title={item?.answer}>
+                          {!item ? '' : item.na ? 'н/п' : item.value == null ? '' : `${item.value} из ${item.max}`}
+                        </td>
+                      );
+                    })}
+                    <td>
+                      {r.score.percent == null ? '' : `${String(r.score.percent).replace('.', ',')}% (${r.score.points} из ${r.score.max})`}
+                    </td>
+                    <td>{r.score.level ?? ''}</td>
+                    <td style={{ minWidth: '14rem' }}>{r.remarks}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            {filtered.length > limit ? (
+              <button type="button" className="btn" style={{ marginTop: '0.6rem' }} onClick={() => setLimit((n) => n + PAGE_SIZE)}>
+                Показать ещё
+              </button>
+            ) : null}
+          </div>
+        ) : (
+          <p className="muted">Пока нет заполненных чек-листов.</p>
+        )}
+      </div>
+    </div>
   );
 }
 

@@ -115,6 +115,27 @@ export function ensureChecklistFormV41(checklist: LessonVisitChecklistConfig): L
   return { ...checklist, formVersion: VISIT_CHECKLIST_FORM_VERSION, generalFields, sections, legacyQuestions };
 }
 
+/**
+ * Онлайн-чек-лист (09.12.2026) поверх сохранённой формы, без миграции:
+ * варианты «Формата посещения» и онлайн-вопросы всегда берутся из seed,
+ * поля «Ссылка на запись урока» и «Модуль, неделя, занятие» добавляются перед «№ урока».
+ */
+export function ensureOnlineChecklist(checklist: LessonVisitChecklistConfig): LessonVisitChecklistConfig {
+  const seed = defaultSeed as LessonVisitChecklistConfig;
+  if (!checklist || !Array.isArray(checklist.generalFields) || !seed.onlineSections?.length) return checklist;
+  const seedFormat = seed.generalFields.find((f) => f.id === 'visit_format');
+  let generalFields = checklist.generalFields.map((field) =>
+    field.id === 'visit_format' && seedFormat?.options ? { ...field, options: [...seedFormat.options] } : field,
+  );
+  for (const field of seed.generalFields.filter((f) => f.onlyFor === 'online')) {
+    if (generalFields.some((f) => f.id === field.id)) continue;
+    const at = generalFields.findIndex((f) => f.id === 'lesson_number');
+    const next = { ...field };
+    generalFields = at < 0 ? [...generalFields, next] : [...generalFields.slice(0, at), next, ...generalFields.slice(at)];
+  }
+  return { ...checklist, generalFields, onlineSections: structuredClone(seed.onlineSections) };
+}
+
 /** Нормализация сохранённого чек-листа при загрузке (публичная форма, редактор, API). */
 export function normalizeSavedChecklist(checklist: LessonVisitChecklistConfig): LessonVisitChecklistConfig;
 export function normalizeSavedChecklist(
@@ -124,5 +145,7 @@ export function normalizeSavedChecklist(
   checklist: LessonVisitChecklistConfig | null | undefined,
 ): LessonVisitChecklistConfig | null | undefined {
   if (!checklist) return checklist;
-  return ensureSubjectSelectFromSeed(ensureVisitFormatSelfAnalysis(ensureChecklistFormV41(checklist)));
+  // Чек-лист тьютора: отдельная форма со своими полями, форма 4.1 к ней не применяется.
+  if (checklist.kind === 'tutor') return checklist;
+  return ensureSubjectSelectFromSeed(ensureVisitFormatSelfAnalysis(ensureOnlineChecklist(ensureChecklistFormV41(checklist))));
 }

@@ -940,6 +940,122 @@ test('the switch has the same value on the server and in the interface', () => {
   assert.ok(m, 'frontend switch');
   assert.equal(m[1] === 'true', phenomenonLib.PHENOMENON_OPEN_FOR_ALL);
 });
+
+// --- Чек-лист тьютора: онлайн-урок (09.12.2026). Данные вымышленные. ---
+const tutorLib = require('./lesson-visit-checklist').tutor;
+const TUTOR_GENERAL = {
+  visit_date: '2026-12-08',
+  visit_format: 'просмотр записи',
+  tutor_name: 'Тьютор Тестовый',
+  class_name: '7А',
+  subject: 'Английский язык',
+  teacher_id: 'teacher_test',
+};
+const TUTOR_ANSWERS = {
+  t_1_1: 'камеры включены у всех / большинства обучающихся',
+  t_1_2: 'обучающиеся в кадре, сидят за рабочим местом, поза рабочая',
+  t_1_3: 'оценить невозможно (камеры выключены / низкое качество изображения)',
+  t_1_4: 'оценить невозможно',
+  t_1_5: 'Замечаний нет.',
+};
+
+test('tutor form: fields and options come from the seed, required answers are checked', () => {
+  const form = tutorLib.tutorChecklist();
+  assert.equal(form.kind, 'tutor');
+  assert.equal(form.title, 'Чек-лист тьютора: онлайн-урок');
+  assert.deepEqual(form.sections[0].questions.map((q) => q.code), ['1.1', '1.2', '1.3', '1.4', '1.5']);
+  const ok = tutorLib.validateTutorSubmission(TUTOR_GENERAL, TUTOR_ANSWERS);
+  assert.equal(ok.ok, true);
+  assert.equal(ok.general.kind, 'tutor');
+  assert.equal(ok.answers.t_1_5, 'Замечаний нет.');
+  const { t_1_5: _remarks, ...withoutRemarks } = TUTOR_ANSWERS;
+  assert.equal(tutorLib.validateTutorSubmission(TUTOR_GENERAL, withoutRemarks).ok, true, 'замечания необязательны');
+  const bad = tutorLib.validateTutorSubmission({ ...TUTOR_GENERAL, tutor_name: '' }, { ...TUTOR_ANSWERS, t_1_1: 'свой вариант' });
+  assert.equal(bad.ok, false);
+  assert.deepEqual(bad.missing.sort(), ['t_1_1', 'tutor_name']);
+  assert.equal(tutorLib.validateTutorSubmission({ ...TUTOR_GENERAL, visit_format: 'очно' }, TUTOR_ANSWERS).ok, false);
+});
+
+test('tutor project never becomes the main shared checklist and keeps its own form', () => {
+  const { visitChecklistLatestScore, pickLatestSharedVisitChecklist } = require('./lesson-visit-checklist');
+  const tutorRow = { id: 9, form_token: tutorLib.TUTOR_FORM_TOKEN, state_json: { draft: tutorLib.tutorDraft() } };
+  assert.equal(visitChecklistLatestScore({ checklist: tutorLib.tutorChecklist() }), 0);
+  assert.equal(pickLatestSharedVisitChecklist([tutorRow]), null);
+  assert.equal(tutorLib.isTutorRow(tutorRow), true);
+  const form = tutorLib.tutorChecklist();
+  assert.equal(normalizeSavedChecklist(form), form);
+});
+
+test('tutor form: GET creates one shared project, POST stores only there, results only for the analytics group', async () => {
+  const handlers = require('../lesson-visit-projects');
+  const pool = fakePool();
+  const get1 = await handlers.handleGetPublicLessonVisitForm(pool, tutorLib.TUTOR_FORM_TOKEN);
+  assert.equal(get1.statusCode, 200);
+  const body = JSON.parse(get1.body);
+  assert.equal(body.checklist.kind, 'tutor');
+  await handlers.handleGetPublicLessonVisitForm(pool, tutorLib.TUTOR_FORM_TOKEN);
+  const tp = pool.projects.find((p) => p.form_token === tutorLib.TUTOR_FORM_TOKEN);
+  assert.equal(pool.projects.length, 2, 'one extra project only');
+  assert.equal(body.project.id, tp.id);
+
+  const bad = await handlers.handlePostPublicLessonVisitResponse(pool, tutorLib.TUTOR_FORM_TOKEN, {
+    body: JSON.stringify({ general: TUTOR_GENERAL, answers: { ...TUTOR_ANSWERS, t_1_2: '' } }),
+  });
+  assert.equal(bad.statusCode, 400);
+  const ok = await handlers.handlePostPublicLessonVisitResponse(pool, tutorLib.TUTOR_FORM_TOKEN, {
+    body: JSON.stringify({ general: TUTOR_GENERAL, answers: TUTOR_ANSWERS }),
+  });
+  assert.equal(ok.statusCode, 201);
+  assert.equal(pool.responses.length, 1);
+  assert.equal(pool.responses[0].project_id, tp.id);
+  // В аналитику посещений, снимок и v3 ответ тьютора не попадает.
+  assert.doesNotMatch(pool.queries.join('\n'), /pulse_v3|lesson_visit_teacher_cards|lesson_visit_cloud|lesson_visit_v3/i);
+
+  withListQueries(pool);
+  const list = (sessionUser) => handlers.handleListLessonVisitResponses(pool, null, false, sessionUser, tp.id);
+  const analyst = VISIT_CHECKLIST_ANALYTICS_PEOPLE[0];
+  assert.equal((await list(personByKey(analyst.key))).statusCode, 200);
+  assert.equal((await list({ id: 777, email: 'teacher@example.org', permissions: [] })).statusCode, 404);
+});
+
+test('tutor token and form switch match the interface', () => {
+  const fs = require('fs');
+  const path = require('path');
+  const src = fs.readFileSync(path.join(__dirname, '../../../frontend/src/lib/lessonVisitChecklist/publicForm.ts'), 'utf8');
+  assert.match(src, new RegExp(`TUTOR_FORM_TOKEN = '${tutorLib.TUTOR_FORM_TOKEN}'`));
+});
+
+test('online checklist: format options, two optional fields before the lesson number and online questions from the seed', () => {
+  const stored = {
+    v: 1,
+    formVersion: '4.1',
+    generalFields: [
+      { id: 'visit_format', label: 'Формат посещения урока', type: 'radio', options: ['очно', 'онлайн', 'Самоанализ'] },
+      { id: 'lesson_number', label: '№ урока', type: 'text' },
+    ],
+    sections: [{ id: 's', code: '1', title: 'Организационный блок', questions: [] }],
+  };
+  const out = normalizeSavedChecklist(stored);
+  assert.deepEqual(out.generalFields.find((f) => f.id === 'visit_format').options, [
+    'очно',
+    'онлайн (подключение к трансляции)',
+    'просмотр записи',
+    'Самоанализ',
+  ]);
+  assert.deepEqual(out.generalFields.map((f) => f.id), ['visit_format', 'lesson_record_link', 'lesson_module', 'lesson_number']);
+  assert.ok(out.generalFields.filter((f) => f.onlyFor === 'online').every((f) => !f.required));
+  assert.equal(out.onlineSections.length, 11);
+  assert.deepEqual(out.sections, stored.sections, 'форма 4.1 не меняется');
+  // Правка отправленного онлайн-чек-листа принимает варианты онлайн-формы.
+  const responseEdit = require('./lesson-visit-checklist').responseEdit;
+  const q = out.onlineSections.flatMap((s) => s.questions).find((x) => x.code === '5.2');
+  const edited = responseEdit.applyResponseEdit(
+    { general: {}, answers: { [q.id]: q.options[0] } },
+    { response_id: 1, answers: { [q.id]: q.options[2] }, reason: 'Проверка', expected_count: 0 },
+    { checklist: out, editorKey: 'test' },
+  );
+  assert.equal(edited.ok, true, edited.message);
+});
 }
 
 // Чистка справочника: старые ответы на убранных и склеенных учителей. Данные обезличены.

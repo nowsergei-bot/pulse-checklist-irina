@@ -20,6 +20,7 @@ import {
   getOtherOptionLabel,
   prepareLessonVisitAnswersForSubmit,
 } from "./otherOption";
+import { isOnlineVisitFormat, isRecordingVisitFormat } from "./visitChecklistFormat.ts";
 
 /** SHA-256 (hex) для ключей teacherAliases, синхронно: отчёт строится без await. */
 function sha256Hex(text: string): string {
@@ -204,6 +205,15 @@ export const ACTIVE_RUBRIC_VERSION = rubric.rubric_version;
 /** Правила 4.1 действуют для чек-листов с датой посещения с 09.11.2026. */
 export const RUBRIC_V41_VERSION = rubricV41.rubric_version;
 export const RUBRIC_V41_START = rubricV41.effective_from_visit_date;
+/** Правила онлайн-чек-листа (09.12.2026): по чек-листам, заполненным по онлайн-форме, без привязки к дате. */
+export const RUBRIC_ONLINE_VERSION = rubricV41.online.rubric_version;
+/** Ответы онлайн-формы хранятся под id «qo_…», поэтому по ним однозначно видно, что чек-лист онлайн. */
+export const ONLINE_QUESTION_ID_PREFIX = "qo_";
+const onlineHomeworkRule = rubricV41.online.auto_exceptions.find(
+  (r) => r.rule_id === "exception/online_homework_subjects",
+) as { subjects?: string[] } | undefined;
+/** Предметы, на которых в онлайн-чек-листе учитывается 10.1 (на остальных пункт не учитывается). */
+export const ONLINE_HOMEWORK_SUBJECTS: string[] = onlineHomeworkRule?.subjects || [];
 type FormRule = {
   rule_id: string;
   score?: number;
@@ -246,6 +256,15 @@ export type LessonScoreContext = {
   observerDepartment?: string | null;
 };
 
+/** Чек-лист заполнен по онлайн-форме: есть ответ хотя бы на один онлайн-вопрос. */
+export function filledWithOnlineForm(answers: LessonVisitResponseRow["answers"]): boolean {
+  return Object.entries(answers || {}).some(
+    ([id, raw]) =>
+      id.startsWith(ONLINE_QUESTION_ID_PREFIX) &&
+      (Array.isArray(raw) ? raw.length > 0 : Boolean(raw && String(raw).trim())),
+  );
+}
+
 type ChecklistQuestion = LessonVisitChecklistConfig["sections"][number]["questions"][number];
 const allQuestions = (checklist: LessonVisitChecklistConfig): ChecklistQuestion[] => [
   ...checklist.sections.flatMap((s) => s.questions || []),
@@ -265,7 +284,13 @@ export function answerByLegacyCode(
   code: string,
 ): string | string[] | undefined {
   const q = questionByLegacyCode(checklist, code);
-  return answers[q?.id || code] ?? answers[code];
+  const direct = answers[q?.id || code] ?? answers[code];
+  if (direct != null) return direct;
+  // Онлайн-форма: общая оценка (11.1), выводы (11.2) и домашнее задание (10.1) несут прежний код явно.
+  const online = (checklist.onlineSections || [])
+    .flatMap((s) => s.questions || [])
+    .find((x) => x.legacyCode === code);
+  return online ? answers[online.id] : undefined;
 }
 
 const isOtherOption = (label: string) => norm(label).startsWith("другое");
@@ -292,6 +317,7 @@ export function rubricVersionFor(
   answers: LessonVisitResponseRow["answers"],
   date?: string,
 ): string {
+  if (filledWithOnlineForm(answers)) return RUBRIC_ONLINE_VERSION;
   if (date && validLessonDate(date) && date >= RUBRIC_V41_START) return RUBRIC_V41_VERSION;
   return filledWithFormV41(checklist, answers) ? RUBRIC_V41_VERSION : ACTIVE_RUBRIC_VERSION;
 }
@@ -304,7 +330,10 @@ export function classGrade(className?: string): number | null {
   return m ? Number(m[1]) : null;
 }
 /** Пункты, которые Пульс в версии 4.1 не учитывает сам, с причиной (лист «Исключения»). */
-export function autoExceptionsV41(context: LessonScoreContext = {}): Map<string, string> {
+export function autoExceptionsV41(
+  context: LessonScoreContext = {},
+  options: { online?: boolean } = {},
+): Map<string, string> {
   const out = new Map<string, string>();
   const add = (code: string, reason: string) => {
     if (!out.has(code)) out.set(code, reason);
@@ -327,6 +356,11 @@ export function autoExceptionsV41(context: LessonScoreContext = {}): Map<string,
     observerDept !== teacherDept
   )
     add("4.2", "Не учитывается: наблюдатель с другой кафедры");
+  if (options.online) {
+    const subject = norm(context.subject || "");
+    if (!ONLINE_HOMEWORK_SUBJECTS.some((s) => norm(s) === subject))
+      add("10.1", "Не учитывается: онлайн-урок не по русскому языку, математике или английскому языку");
+  }
   return out;
 }
 
@@ -337,10 +371,16 @@ export function directLessonScore(
   context: LessonScoreContext = {},
 ): DirectScore {
   const version = rubricVersionFor(checklist, answers, context.date);
-  const v41 = version === RUBRIC_V41_VERSION;
-  const activeRubric = (v41 ? rubricV41 : rubric) as unknown as Rubric;
-  const questions = checklist.sections.flatMap((s) => s.questions || []);
-  const exceptions = v41 ? autoExceptionsV41(context) : new Map<string, string>();
+  const online = version === RUBRIC_ONLINE_VERSION;
+  // Онлайн-чек-лист ищет вопросы по своим кодам, как форма 4.1.
+  const v41 = version === RUBRIC_V41_VERSION || online;
+  const activeRubric = (
+    online ? rubricV41.online : v41 ? rubricV41 : rubric
+  ) as unknown as Rubric;
+  const questions = (online ? checklist.onlineSections || [] : checklist.sections).flatMap(
+    (s) => s.questions || [],
+  );
+  const exceptions = v41 ? autoExceptionsV41(context, { online }) : new Map<string, string>();
   const items = activeRubric.criteria
     .filter((c) => c.kind === "scored")
     .map((criterion): DirectItem => {
@@ -431,8 +471,9 @@ export function directLessonScore(
         ruleId,
         version,
         status,
+        // В онлайн-чек-листе 3.5, 5.2 и 5.3.2 выбираются уровнем, это полноценная оценка, а не минимум по форме.
         method:
-          ["3.5", "5.2", "5.3"].includes(code) && value != null && value > 0
+          !online && ["3.5", "5.2", "5.3"].includes(code) && value != null && value > 0
             ? "form_minimum"
             : "form",
       };
@@ -534,6 +575,10 @@ export type ReportVisit = {
   className: string;
   visitor: string;
   format: string;
+  /** Онлайн-урок: «онлайн (подключение к трансляции)», прежнее «онлайн» или «просмотр записи». */
+  online?: boolean;
+  /** Наблюдатель смотрел запись урока. */
+  recording?: boolean;
   self: boolean;
   rating: number | null;
   ratingOriginal: string;
@@ -674,6 +719,8 @@ export function buildLessonReport(
       className,
       visitor,
       format,
+      online: !self && isOnlineVisitFormat(format),
+      recording: !self && isRecordingVisitFormat(format),
       self,
       rating: ratingValue(value("10.1")),
       ratingOriginal: value("10.1"),
@@ -692,7 +739,10 @@ export function buildLessonReport(
       // В форме 4.1 поля «Что я возьму с собой» нет: берём «Общие выводы».
       practice:
         value("10.3") ||
-        (score.items[0]?.version === RUBRIC_V41_VERSION ? value("10.2") : ""),
+        (score.items[0]?.version === RUBRIC_V41_VERSION ||
+        score.items[0]?.version === RUBRIC_ONLINE_VERSION
+          ? value("10.2")
+          : ""),
       pairKey,
       ...(row.edit?.edited_at ? { editedAt: row.edit.edited_at } : {}),
     };
@@ -999,6 +1049,22 @@ export function responseEditChecklist(
 ): LessonVisitChecklistConfig & { rubricVersion: string } {
   const source = row.original?.answers ?? row.answers;
   const version = rubricVersionFor(checklist, source, responseVisitDate(row));
+  if (version === RUBRIC_ONLINE_VERSION) {
+    // Онлайн-чек-лист правится по онлайн-форме; текущий ответ остаётся среди вариантов.
+    const keep = (q: ChecklistQuestion): ChecklistQuestion => {
+      const options = q.options || [];
+      const other = getOtherOptionLabel(q);
+      const extra = answerList(row.answers[q.id]).filter(
+        (v) => q.type !== "text" && !options.includes(v) && !(other && v.startsWith(`${other}:`)),
+      );
+      return { ...q, options: [...options, ...extra] };
+    };
+    const sections = (checklist.onlineSections || []).map((sec) => ({
+      ...sec,
+      questions: sec.questions.map(keep),
+    }));
+    return { ...checklist, sections, legacyQuestions: [], rubricVersion: version };
+  }
   const v41 = version === RUBRIC_V41_VERSION;
   const oldCriteria = new Map(
     (rubric as unknown as Rubric).criteria.map((c) => [c.code, c]),
@@ -1145,4 +1211,190 @@ export function responseEditImpact(
     return { visit, lesson: lesson ?? null, teacherVisits };
   };
   return { before: measure(responses), after: measure(replaced) };
+}
+
+// ---------- Чек-лист тьютора: онлайн-урок (09.12.2026) ----------
+
+type TutorCriterion = {
+  code: string;
+  label: string;
+  max_score: number;
+  options: { id: string; label: string }[];
+  answer_map: Record<string, number | string>;
+};
+type RubricLevel = { name: string; lower_inclusive: number; upper_exclusive?: number };
+
+export const TUTOR_RUBRIC_VERSION = rubricV41.tutor.rubric_version;
+
+export type TutorScoreItem = {
+  code: string;
+  title: string;
+  answer: string;
+  value: number | null;
+  max: number;
+  na: boolean;
+};
+export type TutorScore = {
+  items: TutorScoreItem[];
+  points: number;
+  /** Сумма максимумов учитываемых пунктов («оценить невозможно» не учитывается). */
+  max: number;
+  /** Итог в % от max; null, если не на все пункты есть ответ или все пункты не учитываются. */
+  percent: number | null;
+  level: string | null;
+};
+
+/** Уровень по % от максимума, те же границы, что в чек-листе урока. */
+export function scoreLevelName(percent: number | null): string | null {
+  if (percent == null) return null;
+  const levels = rubricV41.levels as RubricLevel[];
+  const share = percent / 100;
+  const found = levels.find(
+    (l) => share >= l.lower_inclusive && (l.upper_exclusive == null || share < l.upper_exclusive),
+  );
+  return found?.name ?? levels[levels.length - 1]?.name ?? null;
+}
+
+/**
+ * Итог чек-листа тьютора: 1.1 и 1.2 до 4, 1.3 и 1.4 до 2, всего 12; «оценить невозможно» не учитывается.
+ * Результат тьютора не входит в итог урока и среднее учителя: этот расчёт нигде, кроме таблицы тьютора, не используется.
+ */
+export function tutorScore(
+  checklist: LessonVisitChecklistConfig,
+  answers: LessonVisitResponseRow["answers"],
+): TutorScore {
+  const questions = checklist.sections.flatMap((s) => s.questions || []);
+  const items = (rubricV41.tutor.criteria as unknown as TutorCriterion[]).map((c): TutorScoreItem => {
+    const q = questions.find((x) => x.code === c.code);
+    const raw = q ? answers[q.id] : undefined;
+    const answer = Array.isArray(raw) ? raw.join("; ") : String(raw ?? "");
+    const option = c.options.find((o) => optionMatches(o.label, answer));
+    const score = option ? c.answer_map[option.id] : undefined;
+    return {
+      code: c.code,
+      title: q?.text || c.label,
+      answer,
+      value: typeof score === "number" ? score : null,
+      max: c.max_score,
+      na: score === "not_applicable",
+    };
+  });
+  const counted = items.filter((i) => !i.na);
+  const points = counted.reduce((sum, i) => sum + (i.value ?? 0), 0);
+  const max = counted.reduce((sum, i) => sum + i.max, 0);
+  const complete = counted.every((i) => i.value != null);
+  const percent = complete && max > 0 ? Math.round((points / max) * 1000) / 10 : null;
+  return { items, points, max, percent, level: scoreLevelName(percent) };
+}
+
+export type TutorRecord = {
+  id: number;
+  date: string;
+  className: string;
+  subject: string;
+  teacher: string;
+  tutor: string;
+  format: string;
+  recording: boolean;
+  lessonNumber: string;
+  studentCount: string;
+  recordLink: string;
+  module: string;
+  remarks: string;
+  score: TutorScore;
+};
+
+/** Строки таблицы чек-листов тьютора: ФИО педагога по справочнику, иначе как записано. */
+export function tutorRecords(
+  rows: LessonVisitResponseRow[],
+  checklist: LessonVisitChecklistConfig,
+  directory: LessonVisitDirectory,
+): TutorRecord[] {
+  const remarksQuestion = checklist.sections.flatMap((s) => s.questions || []).find((q) => q.type === "text");
+  return rows
+    .map((row) => {
+      const g = row.general || {};
+      const get = (key: string) => String(g[key] ?? "").trim();
+      const teacherId = get("teacher_id");
+      const teacher =
+        [...directory.teachers, ...(directory.retiredTeachers || [])].find((t) => t.id === teacherId)?.name ||
+        get("teacher_name") ||
+        (/^teacher_\d+$/.test(teacherId) ? "" : teacherId);
+      const remarks = remarksQuestion ? row.answers[remarksQuestion.id] : undefined;
+      return {
+        id: row.id,
+        date: responseVisitDate(row),
+        className: get("class_name"),
+        subject: get("subject"),
+        teacher,
+        tutor: get("tutor_name"),
+        format: get("visit_format"),
+        recording: isRecordingVisitFormat(get("visit_format")),
+        lessonNumber: get("lesson_number"),
+        studentCount: get("student_count"),
+        recordLink: get("lesson_record_link"),
+        module: get("lesson_module"),
+        remarks: Array.isArray(remarks) ? remarks.join("; ") : String(remarks ?? ""),
+        score: tutorScore(checklist, row.answers),
+      };
+    })
+    .sort((a, b) => (a.date === b.date ? b.id - a.id : a.date < b.date ? 1 : -1));
+}
+
+/** Фильтр таблицы тьютора: даты включительно, класс точным совпадением. */
+export function filterTutorRecords(
+  records: TutorRecord[],
+  filter: { from?: string; to?: string; className?: string },
+): TutorRecord[] {
+  return records.filter(
+    (r) =>
+      (!filter.from || (r.date && r.date >= filter.from)) &&
+      (!filter.to || (r.date && r.date <= filter.to)) &&
+      (!filter.className || r.className === filter.className),
+  );
+}
+
+/** Лист Excel «Чек-листы тьютора»: баллы по пунктам, итог, уровень и замечания. */
+export function tutorExcelRows(records: TutorRecord[]): Array<Array<string | number>> {
+  const codes = (rubricV41.tutor.criteria as unknown as TutorCriterion[]).map((c) => c.code);
+  const head = [
+    "Дата",
+    "Класс",
+    "Предмет",
+    "Педагог",
+    "Тьютор",
+    "Формат",
+    "№ урока",
+    "Обучающихся",
+    ...codes.map((c) => `${c} балл`),
+    "Баллы",
+    "Максимум",
+    "Итог, %",
+    "Уровень",
+    "Замечания",
+    "Ссылка на запись",
+    "Модуль, неделя, занятие",
+  ];
+  const cell = (i?: TutorScoreItem) => (!i ? "" : i.na ? "н/п" : i.value ?? "");
+  return [
+    head,
+    ...records.map((r) => [
+      r.date ? r.date.split("-").reverse().join(".") : "",
+      r.className,
+      r.subject,
+      r.teacher,
+      r.tutor,
+      r.format,
+      r.lessonNumber,
+      r.studentCount,
+      ...codes.map((c) => cell(r.score.items.find((i) => i.code === c))),
+      r.score.points,
+      r.score.max,
+      r.score.percent ?? "",
+      r.score.level ?? "",
+      r.remarks,
+      r.recordLink,
+      r.module,
+    ]),
+  ];
 }

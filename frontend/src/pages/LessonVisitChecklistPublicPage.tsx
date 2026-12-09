@@ -47,6 +47,7 @@ import {
   PHENOMENON_FORM_TOKEN,
   preferredVisitFormatFromQuery,
   visibleLessonVisitChecklist,
+  generalForSubmit,
   VISIT_FORMAT_QUERY,
 } from '../lib/lessonVisitChecklist/publicForm';
 import {
@@ -360,7 +361,11 @@ function MainLessonVisitChecklistForm({
         answersForVisibleQuestions(formChecklist, answers),
         otherTexts,
       );
-      await postPublicLessonVisitResponse(token, { general: pulseContext ? { ...general, pulse_context: pulseContext } : general, answers: payloadAnswers });
+      const payloadGeneral = generalForSubmit(checklist, general);
+      await postPublicLessonVisitResponse(token, {
+        general: pulseContext ? { ...payloadGeneral, pulse_context: pulseContext } : payloadGeneral,
+        answers: payloadAnswers,
+      });
       if (!allowMultipleResponses) {
         markDone(token);
       } else {
@@ -377,7 +382,7 @@ function MainLessonVisitChecklistForm({
     }
   };
 
-  const cardCount = checklist ? 2 + checklist.sections.length : 2;
+  const cardCount = visibleChecklist ? 2 + visibleChecklist.sections.length : 2;
 
   if (loading) {
     if (embedded) {
@@ -503,7 +508,7 @@ function MainLessonVisitChecklistForm({
             <motion.h1 style={{ marginTop: 0 }} initial={{ opacity: 0, x: -8 }} animate={{ opacity: 1, x: 0 }} transition={{ delay: 0.1 }}>
               {title}
             </motion.h1>
-            <p className="muted">Чек-лист посещения урока</p>
+            {checklist.kind === 'tutor' ? null : <p className="muted">Чек-лист посещения урока</p>}
             <AnimatePresence>
               {err ? (
                 <motion.p
@@ -529,7 +534,7 @@ function MainLessonVisitChecklistForm({
             animate="show"
           >
             <strong className="public-question-title">Общая информация</strong>
-            {checklist.generalFields.map((f) => (
+            {(visibleChecklist ?? checklist).generalFields.map((f) => (
               <GeneralFieldInput
                 key={f.id}
                 field={f}

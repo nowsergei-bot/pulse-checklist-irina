@@ -10,6 +10,8 @@ export interface LessonVisitGeneralField {
   type: LessonVisitGeneralFieldType;
   required?: boolean;
   options?: string[];
+  /** 'online': поле показывается только при формате «онлайн» или «просмотр записи». */
+  onlyFor?: 'online';
 }
 
 export type LessonVisitQuestionType = 'radio' | 'checkbox' | 'text';
@@ -71,6 +73,11 @@ export interface LessonVisitChecklistConfig {
   sections: LessonVisitSection[];
   /** Вопросы, убранные из формы, но нужные для показа старых чек-листов. В форме не выводятся. */
   legacyQuestions?: LessonVisitQuestion[];
+  /** Онлайн-чек-лист (с 09.12.2026): показывается вместо sections при формате «онлайн» или «просмотр записи». */
+  onlineSections?: LessonVisitSection[];
+  /** 'tutor': отдельная форма «Чек-лист тьютора: онлайн-урок» (свой проект, не входит в аналитику посещений). */
+  kind?: 'tutor';
+  title?: string;
 }
 
 export interface LessonVisitResponseRow {

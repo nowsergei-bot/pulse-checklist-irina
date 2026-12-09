@@ -1,5 +1,6 @@
 import { VISIT_FORMAT_SELF_ANALYSIS } from './normalizeChecklist.ts';
 import type { LessonVisitChecklistConfig, LessonVisitDirectory } from './types.ts';
+import { isOnlineVisitFormat } from './visitChecklistFormat.ts';
 
 /** Старый 9-блочный проект 2026 — не использовать в кабинете. */
 const LEGACY_2026_FORM_TOKEN = 'be57bd59186a4b30b467c9d2eb6b4b49';
@@ -88,6 +89,11 @@ export function preferredVisitFormatFromQuery(raw?: string | null, options?: str
     const self = opts.find((o) => o === VISIT_FORMAT_SELF_ANALYSIS || o.toLowerCase() === VISIT_FORMAT_SELF_ANALYSIS.toLowerCase());
     return self || VISIT_FORMAT_SELF_ANALYSIS;
   }
+  // Старые ссылки ?format=онлайн ведут на «онлайн (подключение к трансляции)».
+  if (lower === 'онлайн' || lower === 'online') {
+    const online = opts.find((o) => o.toLowerCase().startsWith('онлайн'));
+    if (online) return online;
+  }
   return null;
 }
 
@@ -95,28 +101,69 @@ const LEADERSHIP_DEPARTMENT_NAME = 'кафедра лидерства';
 /** Пункты формы 4.1, скрытые для учителей кафедры лидерства (лист «Исключения»). */
 export const LEADERSHIP_HIDDEN_QUESTION_CODES = ['5.4'];
 
+/** Пометка в general ответа: чек-лист заполнен по онлайн-форме (правила pulse-100-online-2026-12). */
+export const ONLINE_CHECKLIST_FORM_MARK = 'online';
+
+/** Выбран формат «онлайн (подключение к трансляции)» или «просмотр записи» и у формы есть онлайн-вопросы. */
+export function usesOnlineChecklist(checklist: LessonVisitChecklistConfig, general: Record<string, string>): boolean {
+  return checklist.kind !== 'tutor' && Boolean(checklist.onlineSections?.length) && isOnlineVisitFormat(general.visit_format);
+}
+
 /**
- * Форма, которую видит наблюдатель: для учителя кафедры лидерства пункт 5.4 скрыт.
- * Кафедра берётся по выбранному учителю из справочника, иначе по полю «Кафедра».
+ * Форма, которую видит наблюдатель.
+ * При формате «онлайн» или «просмотр записи» вместо вопросов 4.1 показывается онлайн-чек-лист
+ * и поля «Ссылка на запись урока», «Модуль, неделя, занятие»; при «очно» и «самоанализ» форма 4.1 без изменений.
+ * Для учителя кафедры лидерства пункт 5.4 скрыт (кафедра по выбранному учителю, иначе по полю «Кафедра»).
  */
 export function visibleLessonVisitChecklist(
   checklist: LessonVisitChecklistConfig,
   general: Record<string, string>,
   directory: LessonVisitDirectory | null | undefined,
 ): LessonVisitChecklistConfig {
-  if (checklist.formVersion !== '4.1') return checklist;
+  if (checklist.kind === 'tutor') return checklist;
+  const online = usesOnlineChecklist(checklist, general);
+  const base: LessonVisitChecklistConfig = {
+    ...checklist,
+    generalFields: checklist.generalFields.filter((f) => f.onlyFor !== 'online' || online),
+    sections: online ? checklist.onlineSections! : checklist.sections,
+  };
+  if (checklist.formVersion !== '4.1') return base;
   const teacher = directory?.teachers.find((t) => t.id === general.teacher_id);
   const departmentId = teacher?.departmentId || general.department_id || '';
   const departmentName = directory?.departments.find((d) => d.id === departmentId)?.name || '';
-  if (departmentName.trim().toLocaleLowerCase('ru') !== LEADERSHIP_DEPARTMENT_NAME) return checklist;
-  const sections = checklist.sections
+  if (departmentName.trim().toLocaleLowerCase('ru') !== LEADERSHIP_DEPARTMENT_NAME) return base;
+  const sections = base.sections
     .map((sec) => ({
       ...sec,
       questions: sec.questions.filter((q) => !LEADERSHIP_HIDDEN_QUESTION_CODES.includes(q.code)),
     }))
     .filter((sec) => sec.questions.length > 0);
-  return { ...checklist, sections };
+  return { ...base, sections };
 }
+
+/** Поля регистрации для отправки: онлайн-поля только в онлайн-формате, плюс пометка онлайн-формы. */
+export function generalForSubmit(
+  checklist: LessonVisitChecklistConfig,
+  general: Record<string, string>,
+): Record<string, string> {
+  if (checklist.kind === 'tutor') return { ...general };
+  const online = usesOnlineChecklist(checklist, general);
+  const hidden = new Set(online ? [] : checklist.generalFields.filter((f) => f.onlyFor === 'online').map((f) => f.id));
+  const out = Object.fromEntries(Object.entries(general).filter(([id]) => !hidden.has(id) && id !== 'checklist_form'));
+  if (online) out.checklist_form = ONLINE_CHECKLIST_FORM_MARK;
+  return out;
+}
+
+/**
+ * Чек-лист тьютора: онлайн-урок (09.12.2026). Отдельный общий проект с постоянным токеном,
+ * форма приходит с сервера (seed tutorChecklist) и показывается тем же движком, что основной чек-лист.
+ * Прямая ссылка: /view/lesson-visit/tutor-online-2026; в кабинете: /cabinet/feedback/form?form=tutor.
+ * Совпадает с TUTOR_FORM_TOKEN в backend/functions/lib/lesson-visit-checklist.js (проверяется тестом).
+ */
+export const TUTOR_FORM_TOKEN = 'tutor-online-2026';
+export const TUTOR_CHECKLIST_TITLE = 'Чек-лист тьютора: онлайн-урок';
+/** ПЕРЕКЛЮЧАТЕЛЬ пункта меню «Чек-лист тьютора». false: форма открывается только по прямой ссылке. */
+export const TUTOR_MENU_VISIBLE = true;
 
 /** Ответы только на видимые вопросы формы. */
 export function answersForVisibleQuestions(

@@ -36,7 +36,7 @@ const rubric = JSON.parse(readFileSync(join(root, 'visitChecklistRubric.json'), 
 test('checklist seed has 10 sections, visit format options, subject select, and expected key items', () => {
   const visitFormat = seed.generalFields.find((f) => f.id === 'visit_format');
   assert.ok(visitFormat);
-  assert.deepEqual(visitFormat.options, ['очно', 'онлайн', VISIT_FORMAT_SELF_ANALYSIS]);
+  assert.deepEqual(visitFormat.options, ['очно', 'онлайн (подключение к трансляции)', 'просмотр записи', VISIT_FORMAT_SELF_ANALYSIS]);
   const subject = seed.generalFields.find((f) => f.id === 'subject');
   assert.ok(subject);
   assert.equal(subject.type, 'select');

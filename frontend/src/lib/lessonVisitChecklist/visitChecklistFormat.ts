@@ -50,3 +50,18 @@ export function displayVisitFormatOptionLabel(option: string): string {
 export function isVisitFormatSelfAnalysisOption(option: string): boolean {
   return isSelfAnalysisFormat(option);
 }
+
+/** Формат «просмотр записи»: урок онлайн, наблюдатель смотрел запись. */
+export const VISIT_FORMAT_RECORDING = 'просмотр записи';
+/** Формат «онлайн (подключение к трансляции)». До 09.12.2026 в форме был вариант «онлайн». */
+export const VISIT_FORMAT_ONLINE = 'онлайн (подключение к трансляции)';
+
+export function isRecordingVisitFormat(raw: string | null | undefined): boolean {
+  return normalizeVisitFormat(raw).toLowerCase().replace(/ё/g, 'е').startsWith('просмотр записи');
+}
+
+/** Онлайн-урок: «онлайн …» (в том числе прежнее «онлайн») или «просмотр записи». */
+export function isOnlineVisitFormat(raw: string | null | undefined): boolean {
+  const s = normalizeVisitFormat(raw).toLowerCase();
+  return s.startsWith('онлайн') || s === 'online' || isRecordingVisitFormat(raw);
+}

@@ -3,6 +3,7 @@
 const {
   pickLatestSharedVisitChecklist,
   phenomenon: { isPhenomenonRow },
+  tutor: { isTutorRow },
 } = require('./lesson-visit-checklist');
 const { notifyRecipient } = require('./protocol-task-notify');
 const { catalogPhotoUrls } = require('./staff-photo-catalog');
@@ -459,7 +460,7 @@ async function resolveDefaultSharedProject(pool) {
   if (latest) return latest;
   // Проект феноменального урока не подменяет основной чек-лист.
   const withAnswers = r.rows
-    .filter((row) => !isPhenomenonRow(row))
+    .filter((row) => !isPhenomenonRow(row) && !isTutorRow(row))
     .sort((a, b) => Number(b.response_count || 0) - Number(a.response_count || 0));
   return withAnswers[0] || null;
 }

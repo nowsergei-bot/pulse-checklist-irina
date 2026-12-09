@@ -23,6 +23,7 @@ const { maybeNotifyKhoroshilovVisitChecklist } = require('./lib/khoroshilov-acti
 const { applyResponseToSnapshot, rebuildProjectSnapshot } = require('./lib/visit-checklist-cloud-snapshot');
 const phenomenonLib = require('./lib/lesson-visit-checklist').phenomenon;
 const responseEditLib = require('./lib/lesson-visit-checklist').responseEdit;
+const tutorLib = require('./lib/lesson-visit-checklist').tutor;
 const {
   PHENOMENON_FORM_TOKEN,
   isPhenomenonDraft,
@@ -169,7 +170,9 @@ function normalizeDraft(row) {
     ),
   };
   // Форма феноменального урока описана во frontend и не приводится к форме основного чек-листа.
-  if (merged.checklist && !isPhenomenonDraft(base)) merged.checklist = normalizeSavedChecklist(merged.checklist);
+  if (merged.checklist && !isPhenomenonDraft(base) && !tutorLib.isTutorDraft(base)) {
+    merged.checklist = normalizeSavedChecklist(merged.checklist);
+  }
   return merged;
 }
 
@@ -509,6 +512,8 @@ async function patchEditResponse(pool, user, viaAdminKey, sessionUser, pid, body
   // Правятся только общие проекты (основной чек-лист и феноменальный урок).
   if (!pr.rows.length || pr.rows[0].user_id != null) return json(404, { error: 'Not found' });
   const project = pr.rows[0];
+  // Чек-листы тьютора не правятся.
+  if (tutorLib.isTutorToken(project.form_token)) return json(404, { error: 'Not found' });
   const phenomenon = isPhenomenonToken(project.form_token);
   const rr = await pool.query(
     `SELECT id, answers_json, created_at FROM lesson_visit_responses WHERE id = $1 AND project_id = $2`,
@@ -683,6 +688,18 @@ async function handleGetPublicLatestLessonVisitForm(pool) {
 
 async function handleGetPublicLessonVisitForm(pool, tokenRaw) {
   try {
+    if (tutorLib.isTutorToken(tokenRaw)) {
+      const tp = await tutorLib.ensureTutorProject(pool);
+      const form = tutorLib.tutorChecklist();
+      if (!tp || !form) return json(404, { error: 'Not found' });
+      return json(200, {
+        project: { id: tp.id, title: tutorLib.TUTOR_TITLE, updated_at: tp.updated_at },
+        // Форма тьютора всегда из seed; справочник педагогов форма берёт из своего seed, как основная.
+        checklist: form,
+        directory: { departments: [], teachers: [] },
+        allow_multiple_responses: true,
+      });
+    }
     if (isPhenomenonToken(tokenRaw)) {
       const ph = await ensurePhenomenonProject(pool);
       if (!ph) return json(404, { error: 'Not found' });
@@ -717,6 +734,23 @@ async function handleGetPublicLessonVisitForm(pool, tokenRaw) {
   }
 }
 
+/** Ответ тьютора: только сохранение, в аналитику посещений и итоги учителей не попадает. */
+async function postTutorResponse(pool, event) {
+  const row = await tutorLib.ensureTutorProject(pool);
+  if (!row) return json(404, { error: 'Not found' });
+  const body = parseAllowedBody(event, ['general', 'answers']);
+  const checked = tutorLib.validateTutorSubmission(body.general, body.answers);
+  if (!checked.ok) return json(400, { error: 'Validation', message: checked.message, missing: checked.missing });
+  const ins = await pool.query(
+    `INSERT INTO lesson_visit_responses (project_id, answers_json)
+     VALUES ($1, $2::jsonb)
+     RETURNING id, created_at`,
+    [row.id, JSON.stringify({ general: checked.general, answers: checked.answers })],
+  );
+  await pool.query(`UPDATE lesson_visit_projects SET updated_at = NOW() WHERE id = $1`, [row.id]);
+  return json(201, { ok: true, response: { id: ins.rows[0].id, created_at: ins.rows[0].created_at } });
+}
+
 /** Ответ феноменального урока: только сохранение, без связи с аналитикой основного чек-листа. */
 async function postPhenomenonResponse(pool, event) {
   if (!phenomenonLib.phenomenonAccess.openForAll) {
@@ -743,6 +777,7 @@ async function postPhenomenonResponse(pool, event) {
 async function handlePostPublicLessonVisitResponse(pool, tokenRaw, event) {
   try {
     if (isPhenomenonToken(tokenRaw)) return await postPhenomenonResponse(pool, event);
+    if (tutorLib.isTutorToken(tokenRaw)) return await postTutorResponse(pool, event);
     const row = await loadProjectByFormToken(pool, tokenRaw);
     if (!row) return json(404, { error: 'Not found' });
 
@@ -848,6 +883,14 @@ async function handleListLessonVisitResponses(pool, user, viaAdminKey, sessionUs
       }
     }
 
+    // Чек-листы тьютора: только группе аналитики основного чек-листа.
+    if (tutorLib.isTutorToken(tok.rows[0] && tok.rows[0].form_token)) {
+      const actor = viaAdminKey ? null : visitChecklistAnalyticsActor(user, sessionUser);
+      if (!tutorLib.canViewTutorResults(actor)) return json(404, { error: 'Not found' });
+      const rows = await listResponseRows(pool, pid, 5000);
+      return json(200, { responses: rows, can_edit_responses: false });
+    }
+
     const canEdit = canEditResponsesFor(user, viaAdminKey, sessionUser);
     const rows = await listResponseRows(pool, pid, 5000, { withHistory: canEdit });
     return json(200, { responses: rows, can_edit_responses: canEdit });
@@ -862,7 +905,9 @@ async function handleGetPublicLessonVisitDirector(pool, tokenRaw) {
   try {
     const row = await loadProjectByDirectorToken(pool, tokenRaw);
     // Ответы феноменального урока по публичной ссылке не отдаются.
-    if (!row || isPhenomenonToken(row.form_token)) return json(404, { error: 'Not found' });
+    if (!row || isPhenomenonToken(row.form_token) || tutorLib.isTutorToken(row.form_token)) {
+      return json(404, { error: 'Not found' });
+    }
     // Список новых учителей нужен только внутренней аналитике, по публичной ссылке его не отдаём.
     const { newTeacherIds: _hidden, ...draft } = normalizeDraft(row);
     const responses = await listResponseRows(pool, row.id);

@@ -177,6 +177,7 @@ function ensureSubjectSelectFromSeed(checklist) {
 }
 
 const VISIT_CHECKLIST_FORM_VERSION = '4.1';
+const TUTOR_KIND = 'tutor';
 
 /**
  * Форма 4.1 из seed поверх сохранённой формы проекта (без миграции).
@@ -224,9 +225,36 @@ function ensureChecklistFormV41(checklist) {
   return { ...checklist, formVersion: VISIT_CHECKLIST_FORM_VERSION, generalFields, sections, legacyQuestions };
 }
 
+/**
+ * Онлайн-чек-лист (09.12.2026) поверх сохранённой формы, без миграции: варианты «Формата посещения»
+ * и онлайн-вопросы всегда из seed, поля «Ссылка на запись урока» и «Модуль, неделя, занятие» перед «№ урока».
+ * Та же логика во frontend: normalizeChecklist.ts (ensureOnlineChecklist).
+ */
+function ensureOnlineChecklist(checklist) {
+  const seed = loadSeedBundle();
+  if (!checklist || !Array.isArray(checklist.generalFields)) return checklist;
+  if (!seed || !Array.isArray(seed.onlineSections) || !seed.onlineSections.length) return checklist;
+  const seedFields = Array.isArray(seed.generalFields) ? seed.generalFields : [];
+  const seedFormat = seedFields.find((f) => f && f.id === 'visit_format');
+  let generalFields = checklist.generalFields.map((field) =>
+    field && field.id === 'visit_format' && seedFormat && Array.isArray(seedFormat.options)
+      ? { ...field, options: [...seedFormat.options] }
+      : field,
+  );
+  for (const field of seedFields.filter((f) => f && f.onlyFor === 'online')) {
+    if (generalFields.some((f) => f && f.id === field.id)) continue;
+    const at = generalFields.findIndex((f) => f && f.id === 'lesson_number');
+    generalFields =
+      at < 0 ? [...generalFields, { ...field }] : [...generalFields.slice(0, at), { ...field }, ...generalFields.slice(at)];
+  }
+  return { ...checklist, generalFields, onlineSections: JSON.parse(JSON.stringify(seed.onlineSections)) };
+}
+
 function normalizeSavedChecklist(checklist) {
   if (!checklist) return checklist;
-  return ensureSubjectSelectFromSeed(ensureVisitFormatSelfAnalysis(ensureChecklistFormV41(checklist)));
+  // Чек-лист тьютора: отдельная форма, форма 4.1 к ней не применяется.
+  if (checklist.kind === TUTOR_KIND) return checklist;
+  return ensureSubjectSelectFromSeed(ensureVisitFormatSelfAnalysis(ensureOnlineChecklist(ensureChecklistFormV41(checklist))));
 }
 
 function visitChecklistDraftFromState(stateJson) {
@@ -249,6 +277,7 @@ function createdAtMs(value) {
 function visitChecklistLatestScore(draft) {
   const checklist = draft && draft.checklist;
   if (!checklist || typeof checklist !== 'object') return 0;
+  if (checklist.kind === TUTOR_KIND) return 0;
   const sections = Array.isArray(checklist.sections) ? checklist.sections : [];
   if (sections.length < 10) return 0;
   const fields = Array.isArray(checklist.generalFields) ? checklist.generalFields : [];
@@ -560,6 +589,110 @@ function validatePhenomenonSubmission(generalRaw, answersRaw) {
 }
 
 /**
+ * Чек-лист тьютора: онлайн-урок (ТЗ 09.12.2026). Как феноменальный урок: отдельный общий проект
+ * lesson_visit_projects с постоянным form_token, создаётся при первом обращении; новых таблиц и адресов нет.
+ * Форма (поля, вопросы) берётся из seed (tutorChecklist), баллы из pulseV41Rubric.json (tutor).
+ * Ответы тьютора не входят в итог урока, среднее учителя и аналитику посещений.
+ */
+const TUTOR_FORM_TOKEN = 'tutor-online-2026';
+const TUTOR_FORM_VERSION = 'tutor-online-2026-12';
+const TUTOR_TITLE = 'Чек-лист тьютора: онлайн-урок';
+const TUTOR_TEXT_MAX = 5000;
+
+function tutorChecklist() {
+  const seed = loadSeedBundle();
+  const raw = seed && seed.tutorChecklist && typeof seed.tutorChecklist === 'object' ? seed.tutorChecklist : null;
+  return raw ? JSON.parse(JSON.stringify(raw)) : null;
+}
+
+function isTutorToken(token) {
+  return String(token || '').trim() === TUTOR_FORM_TOKEN;
+}
+
+function isTutorDraft(draft) {
+  return Boolean(draft && typeof draft === 'object' && draft.kind === TUTOR_KIND);
+}
+
+function isTutorRow(row) {
+  if (!row) return false;
+  if (isTutorToken(row.form_token)) return true;
+  return isTutorDraft(draftOf(row.state_json));
+}
+
+function tutorDraft() {
+  return {
+    v: 1,
+    kind: TUTOR_KIND,
+    title: TUTOR_TITLE,
+    updatedAt: new Date().toISOString(),
+    checklist: { kind: TUTOR_KIND, formVersion: TUTOR_FORM_VERSION },
+    directory: { departments: [], teachers: [] },
+    allowMultipleResponses: true,
+    lessonAnalyticsProjectId: null,
+  };
+}
+
+/** Общий проект чек-листа тьютора; если его нет, создаётся один раз (уникальный form_token). */
+async function ensureTutorProject(pool) {
+  const select = `SELECT id, title, state_json, updated_at, form_token, director_share_token
+                  FROM lesson_visit_projects WHERE form_token = $1 LIMIT 1`;
+  const found = await pool.query(select, [TUTOR_FORM_TOKEN]);
+  if (found.rows.length) return found.rows[0];
+  await pool.query(
+    `INSERT INTO lesson_visit_projects (user_id, title, state_json, form_token, director_share_token)
+     VALUES (NULL, $1, $2::jsonb, $3, $4)
+     ON CONFLICT (form_token) DO NOTHING`,
+    [TUTOR_TITLE, JSON.stringify({ draft: tutorDraft() }), TUTOR_FORM_TOKEN, randomUUID().replace(/-/g, '')],
+  );
+  const again = await pool.query(select, [TUTOR_FORM_TOKEN]);
+  return again.rows[0] || null;
+}
+
+/** Таблицу чек-листов тьютора видит та же группа, что аналитику основного чек-листа. */
+function canViewTutorResults(user) {
+  if (!user) return false;
+  return require('./visit-checklist-analytics-access').canViewSharedVisitChecklistAnalytics(user);
+}
+
+/**
+ * Проверка ответа тьютора по форме из seed: обязательные поля регистрации и четыре пункта,
+ * варианты только из формы, «Замечания» необязательны. Возвращает { ok, general, answers } или { ok:false, message, missing }.
+ */
+function validateTutorSubmission(generalRaw, answersRaw) {
+  const form = tutorChecklist();
+  if (!form) return { ok: false, message: 'Форма не настроена', missing: [] };
+  const g = generalRaw && typeof generalRaw === 'object' ? generalRaw : {};
+  const a = answersRaw && typeof answersRaw === 'object' ? answersRaw : {};
+  const general = { kind: TUTOR_KIND, form_version: TUTOR_FORM_VERSION };
+  const missing = [];
+  for (const f of form.generalFields || []) {
+    const v = text(g[f.id]);
+    if (v) general[f.id] = v;
+    if (f.required && !v) missing.push(f.id);
+    if (v && f.type === 'radio' && Array.isArray(f.options) && !f.options.includes(v)) missing.push(f.id);
+  }
+  // ФИО и кафедра педагога из справочника (как в основной форме).
+  for (const key of ['department_id', 'teacher_name']) if (text(g[key])) general[key] = text(g[key]);
+  if (general.visit_date && !/^\d{4}-\d{2}-\d{2}$/.test(general.visit_date)) missing.push('visit_date');
+  const answers = {};
+  for (const q of (form.sections || []).flatMap((s) => s.questions || [])) {
+    if (q.type === 'text') {
+      const v = text(a[q.id], TUTOR_TEXT_MAX);
+      if (v) answers[q.id] = v;
+      continue;
+    }
+    const v = text(a[q.id]);
+    if (!v || !(q.options || []).includes(v)) {
+      if (q.required) missing.push(q.id);
+      continue;
+    }
+    answers[q.id] = v;
+  }
+  if (missing.length) return { ok: false, message: 'Заполните обязательные поля', missing: [...new Set(missing)] };
+  return { ok: true, general, answers };
+}
+
+/**
  * Правка отправленных чек-листов (ТЗ 26.11.2026).
  * Править может только запись с этим ключом из списка аналитики чек-листа (VISIT_CHECKLIST_ANALYTICS_PEOPLE),
  * как пробный доступ к феноменальному чек-листу: без имён, почт и номеров в коде.
@@ -628,6 +761,10 @@ function mainEditableQuestions(checklist, original) {
   const questions = [
     ...checklist.sections.flatMap((s) => (Array.isArray(s.questions) ? s.questions : [])),
     ...(Array.isArray(checklist.legacyQuestions) ? checklist.legacyQuestions : []),
+    // Онлайн-чек-лист: свои id «qo_…», варианты только из онлайн-формы.
+    ...(Array.isArray(checklist.onlineSections)
+      ? checklist.onlineSections.flatMap((s) => (s && Array.isArray(s.questions) ? s.questions : []))
+      : []),
   ];
   for (const q of questions) {
     if (!q || !q.id) continue;
@@ -786,6 +923,21 @@ const responseEditLib = {
   responseEditView,
 };
 
+const tutorLib = {
+  TUTOR_KIND,
+  TUTOR_FORM_TOKEN,
+  TUTOR_FORM_VERSION,
+  TUTOR_TITLE,
+  tutorChecklist,
+  isTutorToken,
+  isTutorDraft,
+  isTutorRow,
+  tutorDraft,
+  ensureTutorProject,
+  canViewTutorResults,
+  validateTutorSubmission,
+};
+
 const phenomenonLib = {
   PHENOMENON_KIND,
   PHENOMENON_OPEN_FOR_ALL,
@@ -823,6 +975,7 @@ module.exports = {
   ensureSubjectSelectFromSeed,
   normalizeSavedChecklist,
   ensureChecklistFormV41,
+  ensureOnlineChecklist,
   VISIT_CHECKLIST_FORM_VERSION,
   loadSeedDirectory,
   applyTeacherAliases,
@@ -835,6 +988,8 @@ module.exports = {
   pickLatestSharedVisitChecklist,
   /** Чек-лист феноменального урока (объект, чтобы тесты могли подменять его члены). */
   phenomenon: phenomenonLib,
+  /** Чек-лист тьютора: онлайн-урок (09.12.2026). */
+  tutor: tutorLib,
   /** Правка отправленных чек-листов (объект, чтобы тесты могли подменять доступ). */
   responseEdit: responseEditLib,
 };

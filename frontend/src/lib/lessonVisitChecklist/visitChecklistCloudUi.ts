@@ -153,7 +153,7 @@ export type VisitFormatKind = 'offline' | 'online' | 'self';
 
 export function visitFormatKind(raw: string | null | undefined): VisitFormatKind {
   if (isSelfAnalysisFormat(raw)) return 'self';
-  if (/онлайн|online|дистанц/i.test(String(raw || ''))) return 'online';
+  if (/онлайн|online|дистанц|просмотр записи/i.test(String(raw || ''))) return 'online';
   return 'offline';
 }
 

@@ -1689,5 +1689,1500 @@
     "evidence": "По основанию",
     "not_evaluated": "Не оценено",
     "descriptive": "Описательный пункт"
+  },
+  "online": {
+    "rubric_version": "pulse-100-online-2026-12",
+    "date": "2026-12-09",
+    "applies_to": "Чек-листы, заполненные по онлайн-форме (формат «онлайн (подключение к трансляции)» или «просмотр записи»), независимо от даты. Онлайн-уроки, заполненные раньше по форме 4.1, считаются по своим правилам.",
+    "completeness": "all_20_scored_criteria_defined",
+    "base_maximum": 100,
+    "sources": {
+      "form": "Чек-лист посещения онлайн-урока с баллами (docx Ирины, 09.12.2026)"
+    },
+    "criteria": [
+      {
+        "code": "1.1",
+        "label": "Готовность к уроку",
+        "question_original": "Готовность к уроку (виртуальный класс открыт вовремя, материалы и ссылки размещены заранее, рабочее место учителя подготовлено, демонстрация экрана настроена, фон и внешний вид педагога соответствуют деловому формату, учитель требует включённые камеры у обучающихся)",
+        "answer_mode": "single",
+        "options": [
+          {
+            "id": "o1",
+            "label": "готов"
+          },
+          {
+            "id": "o2",
+            "label": "частично"
+          },
+          {
+            "id": "o3",
+            "label": "не готов"
+          }
+        ],
+        "max_score": 3,
+        "kind": "scored",
+        "origin": "checklist_online_2026-12",
+        "scoring_mode": "direct",
+        "answer_map": {
+          "o1": 3,
+          "o2": 2,
+          "o3": 0
+        },
+        "allowed_scores": [
+          0,
+          2,
+          3
+        ],
+        "allow_not_applicable": false,
+        "answer_rule_ids": {
+          "o1": "online/1.1/answer/o1",
+          "o2": "online/1.1/answer/o2",
+          "o3": "online/1.1/answer/o3"
+        }
+      },
+      {
+        "code": "1.2",
+        "label": "Техническое качество трансляции",
+        "question_original": "Техническое качество трансляции (устойчивость связи, звук, видео, отсутствие систематических сбоев)",
+        "answer_mode": "single",
+        "options": [
+          {
+            "id": "o1",
+            "label": "удовлетворительное"
+          },
+          {
+            "id": "o2",
+            "label": "неудовлетворительное"
+          }
+        ],
+        "max_score": null,
+        "kind": "descriptive",
+        "origin": "checklist_online_2026-12",
+        "scoring_mode": "descriptive"
+      },
+      {
+        "code": "2.1",
+        "label": "Кто сформулировал цели",
+        "question_original": "Цели урока сформулированы:",
+        "answer_mode": "single",
+        "options": [
+          {
+            "id": "o1",
+            "label": "учителем"
+          },
+          {
+            "id": "o2",
+            "label": "совместно с обучающимися"
+          },
+          {
+            "id": "o3",
+            "label": "обучающимися"
+          },
+          {
+            "id": "o4",
+            "label": "не сформулированы"
+          }
+        ],
+        "max_score": 5,
+        "kind": "scored",
+        "origin": "checklist_online_2026-12",
+        "scoring_mode": "direct",
+        "answer_map": {
+          "o1": 4,
+          "o2": 5,
+          "o3": 5,
+          "o4": 0
+        },
+        "allowed_scores": [
+          0,
+          4,
+          5
+        ],
+        "allow_not_applicable": false,
+        "answer_rule_ids": {
+          "o1": "online/2.1/answer/o1",
+          "o2": "online/2.1/answer/o2",
+          "o3": "online/2.1/answer/o3",
+          "o4": "online/2.1/answer/o4"
+        }
+      },
+      {
+        "code": "2.2",
+        "label": "Соответствие целей теме",
+        "question_original": "Цели урока соответствуют теме урока",
+        "answer_mode": "single",
+        "options": [
+          {
+            "id": "o1",
+            "label": "да"
+          },
+          {
+            "id": "o2",
+            "label": "нет"
+          }
+        ],
+        "max_score": 5,
+        "kind": "scored",
+        "origin": "checklist_online_2026-12",
+        "scoring_mode": "direct",
+        "answer_map": {
+          "o1": 5,
+          "o2": 0
+        },
+        "allowed_scores": [
+          0,
+          5
+        ],
+        "allow_not_applicable": false,
+        "answer_rule_ids": {
+          "o1": "online/2.2/answer/o1",
+          "o2": "online/2.2/answer/o2"
+        }
+      },
+      {
+        "code": "2.3",
+        "label": "Понятность целей ученикам",
+        "question_original": "Цели урока понятны обучающимся",
+        "answer_mode": "single",
+        "options": [
+          {
+            "id": "o1",
+            "label": "да"
+          },
+          {
+            "id": "o2",
+            "label": "нет"
+          }
+        ],
+        "max_score": 5,
+        "kind": "scored",
+        "origin": "checklist_online_2026-12",
+        "scoring_mode": "direct",
+        "answer_map": {
+          "o1": 5,
+          "o2": 0
+        },
+        "allowed_scores": [
+          0,
+          5
+        ],
+        "allow_not_applicable": false,
+        "answer_rule_ids": {
+          "o1": "online/2.3/answer/o1",
+          "o2": "online/2.3/answer/o2"
+        }
+      },
+      {
+        "code": "3.1",
+        "label": "Соответствие содержания целям и программе",
+        "question_original": "Содержание учебного материала соответствует поставленной теме урока, а также учебной программе",
+        "answer_mode": "single",
+        "options": [
+          {
+            "id": "o1",
+            "label": "да"
+          },
+          {
+            "id": "o2",
+            "label": "нет"
+          }
+        ],
+        "max_score": 5,
+        "kind": "scored",
+        "origin": "checklist_online_2026-12",
+        "scoring_mode": "direct",
+        "answer_map": {
+          "o1": 5,
+          "o2": 0
+        },
+        "allowed_scores": [
+          0,
+          5
+        ],
+        "allow_not_applicable": false,
+        "answer_rule_ids": {
+          "o1": "online/3.1/answer/o1",
+          "o2": "online/3.1/answer/o2"
+        }
+      },
+      {
+        "code": "3.2",
+        "label": "Структура урока",
+        "question_original": "Структура урока данного типа",
+        "answer_mode": "single",
+        "options": [
+          {
+            "id": "o1",
+            "label": "четкая"
+          },
+          {
+            "id": "o2",
+            "label": "структура не прослеживается"
+          }
+        ],
+        "max_score": 3,
+        "kind": "scored",
+        "origin": "checklist_online_2026-12",
+        "scoring_mode": "direct",
+        "answer_map": {
+          "o1": 3,
+          "o2": 0
+        },
+        "allowed_scores": [
+          0,
+          3
+        ],
+        "allow_not_applicable": false,
+        "answer_rule_ids": {
+          "o1": "online/3.2/answer/o1",
+          "o2": "online/3.2/answer/o2"
+        }
+      },
+      {
+        "code": "3.3",
+        "label": "Темп урока",
+        "question_original": "Темп урока соответствует возрасту и индивидуально-психологическим особенностям обучающихся",
+        "answer_mode": "single",
+        "options": [
+          {
+            "id": "o1",
+            "label": "да"
+          },
+          {
+            "id": "o2",
+            "label": "частично"
+          },
+          {
+            "id": "o3",
+            "label": "нет"
+          }
+        ],
+        "max_score": 3,
+        "kind": "scored",
+        "origin": "checklist_online_2026-12",
+        "scoring_mode": "direct",
+        "answer_map": {
+          "o1": 3,
+          "o2": 2,
+          "o3": 0
+        },
+        "allowed_scores": [
+          0,
+          2,
+          3
+        ],
+        "allow_not_applicable": false,
+        "answer_rule_ids": {
+          "o1": "online/3.3/answer/o1",
+          "o2": "online/3.3/answer/o2",
+          "o3": "online/3.3/answer/o3"
+        }
+      },
+      {
+        "code": "3.4",
+        "label": "Чередование форм работы",
+        "question_original": "На уроке чередуются формы работы и виды активности (динамика урока)",
+        "answer_mode": "single",
+        "options": [
+          {
+            "id": "o1",
+            "label": "да"
+          },
+          {
+            "id": "o2",
+            "label": "нет"
+          }
+        ],
+        "max_score": null,
+        "kind": "descriptive",
+        "origin": "checklist_online_2026-12",
+        "scoring_mode": "descriptive"
+      },
+      {
+        "code": "3.5",
+        "label": "Межпредметные связи",
+        "question_original": "Межпредметные связи",
+        "answer_mode": "single",
+        "options": [
+          {
+            "id": "o1",
+            "label": "связь раскрыта и используется в заданиях"
+          },
+          {
+            "id": "o2",
+            "label": "связь показана на примере и обсуждена"
+          },
+          {
+            "id": "o3",
+            "label": "связь упомянута вскользь"
+          },
+          {
+            "id": "o4",
+            "label": "межпредметные связи отсутствуют"
+          }
+        ],
+        "max_score": 3,
+        "kind": "scored",
+        "origin": "checklist_online_2026-12",
+        "scoring_mode": "direct",
+        "answer_map": {
+          "o1": 3,
+          "o2": 2,
+          "o3": 1,
+          "o4": 0
+        },
+        "allowed_scores": [
+          0,
+          1,
+          2,
+          3
+        ],
+        "allow_not_applicable": false,
+        "answer_rule_ids": {
+          "o1": "online/3.5/answer/o1",
+          "o2": "online/3.5/answer/o2",
+          "o3": "online/3.5/answer/o3",
+          "o4": "online/3.5/answer/o4"
+        }
+      },
+      {
+        "code": "3.6",
+        "label": "Дифференциация заданий",
+        "question_original": "Задания дифференцированы в соответствии с уровнями обучающихся",
+        "answer_mode": "single",
+        "options": [
+          {
+            "id": "o1",
+            "label": "дифференцированность заданий предусмотрена"
+          },
+          {
+            "id": "o2",
+            "label": "фронтальные задания «одно для всех»"
+          },
+          {
+            "id": "o3",
+            "label": "дифференциация не предполагается в соответствии с типом урока"
+          }
+        ],
+        "max_score": 6,
+        "kind": "scored",
+        "origin": "checklist_online_2026-12",
+        "scoring_mode": "direct",
+        "answer_map": {
+          "o1": 6,
+          "o2": 3,
+          "o3": "not_applicable"
+        },
+        "allowed_scores": [
+          3,
+          6
+        ],
+        "allow_not_applicable": true,
+        "answer_rule_ids": {
+          "o1": "online/3.6/answer/o1",
+          "o2": "online/3.6/answer/o2",
+          "o3": "online/3.6/answer/o3"
+        }
+      },
+      {
+        "code": "3.7",
+        "label": "Методы объяснения",
+        "question_original": "Содержание объясняется через (какие методы)",
+        "answer_mode": "multiple",
+        "options": [
+          {
+            "id": "o1",
+            "label": "создание проблемной ситуации (противоречия) / проблемные вопросы"
+          },
+          {
+            "id": "o2",
+            "label": "самостоятельную работу обучающихся (в т.ч. в группе, в сессионных залах)"
+          },
+          {
+            "id": "o3",
+            "label": "домашнее задание (в т.ч. «перевёрнутый класс»)"
+          },
+          {
+            "id": "o4",
+            "label": "самостоятельную работу с учебником / цифровым материалом"
+          },
+          {
+            "id": "o5",
+            "label": "учебную лекцию"
+          },
+          {
+            "id": "o6",
+            "label": "другое"
+          }
+        ],
+        "max_score": null,
+        "kind": "descriptive",
+        "origin": "checklist_online_2026-12",
+        "scoring_mode": "descriptive"
+      },
+      {
+        "code": "3.8",
+        "label": "Организация онлайн-взаимодействия",
+        "question_original": "Организация онлайн-взаимодействия (работа в чате, опросы, сессионные залы, совместные доски, интерактивные задания)",
+        "answer_mode": "single",
+        "options": [
+          {
+            "id": "o1",
+            "label": "используется целесообразно и разнообразно"
+          },
+          {
+            "id": "o2",
+            "label": "используется ограниченно"
+          },
+          {
+            "id": "o3",
+            "label": "не используется"
+          }
+        ],
+        "max_score": null,
+        "kind": "descriptive",
+        "origin": "checklist_online_2026-12",
+        "scoring_mode": "descriptive"
+      },
+      {
+        "code": "3.9",
+        "label": "Ресурсы для активизации онлайн",
+        "question_original": "Ресурсы: какие методы и приёмы использовал учитель для активизации работы обучающихся онлайн",
+        "answer_mode": "multiple",
+        "options": [
+          {
+            "id": "o1",
+            "label": "фронтальный опрос с использованием чата (ответы в чате, «поднимите руку», реакции)"
+          },
+          {
+            "id": "o2",
+            "label": "задания и проверочные работы на ЯКласс (тренировочные, домашние, контрольные)"
+          },
+          {
+            "id": "o3",
+            "label": "интерактивные задания ЯКласс в ходе урока (упражнения, работа с теорией)"
+          },
+          {
+            "id": "o4",
+            "label": "анализ результатов ЯКласс на уроке (разбор ошибок, статистика по классу)"
+          },
+          {
+            "id": "o5",
+            "label": "работа в сессионных залах / малых группах с последующей презентацией результата"
+          },
+          {
+            "id": "o6",
+            "label": "проблемные вопросы и проблемные ситуации"
+          },
+          {
+            "id": "o7",
+            "label": "учебная дискуссия / общее обсуждение в онлайн-формате"
+          },
+          {
+            "id": "o8",
+            "label": "проектная / исследовательская задача"
+          },
+          {
+            "id": "o9",
+            "label": "«перевёрнутый класс» / предварительное задание до урока"
+          },
+          {
+            "id": "o10",
+            "label": "другое"
+          },
+          {
+            "id": "o11",
+            "label": "специальные приёмы активизации не использовались"
+          }
+        ],
+        "max_score": null,
+        "kind": "descriptive",
+        "origin": "checklist_online_2026-12",
+        "scoring_mode": "descriptive"
+      },
+      {
+        "code": "3.10",
+        "label": "Уместность ресурсов",
+        "question_original": "Насколько ресурсы были уместны для онлайн-формата и типа урока",
+        "answer_mode": "single",
+        "options": [
+          {
+            "id": "o1",
+            "label": "уместны и разнообразны, повышали активность обучающихся"
+          },
+          {
+            "id": "o2",
+            "label": "использовались, но однообразно / не всегда уместно"
+          },
+          {
+            "id": "o3",
+            "label": "использовались формально, не влияли на активность"
+          },
+          {
+            "id": "o4",
+            "label": "не использовались"
+          }
+        ],
+        "max_score": null,
+        "kind": "descriptive",
+        "origin": "checklist_online_2026-12",
+        "scoring_mode": "descriptive"
+      },
+      {
+        "code": "4.1",
+        "label": "Доступность материала",
+        "question_original": "Учебный материал",
+        "answer_mode": "single",
+        "options": [
+          {
+            "id": "o1",
+            "label": "доступен и понятен обучающимся, соответствует их индивидуальным и возрастным особенностям"
+          },
+          {
+            "id": "o2",
+            "label": "не соответствует уровню обучающихся, сложно воспринимается"
+          }
+        ],
+        "max_score": 5,
+        "kind": "scored",
+        "origin": "checklist_online_2026-12",
+        "scoring_mode": "direct",
+        "answer_map": {
+          "o1": 5,
+          "o2": 0
+        },
+        "allowed_scores": [
+          0,
+          5
+        ],
+        "allow_not_applicable": false,
+        "answer_rule_ids": {
+          "o1": "online/4.1/answer/o1",
+          "o2": "online/4.1/answer/o2"
+        }
+      },
+      {
+        "code": "4.2",
+        "label": "Владение предметным содержанием",
+        "question_original": "Владение учителем учебным материалом предмета",
+        "answer_mode": "single",
+        "options": [
+          {
+            "id": "o1",
+            "label": "обладает глубокими знаниями по теме урока"
+          },
+          {
+            "id": "o2",
+            "label": "достаточный уровень"
+          },
+          {
+            "id": "o3",
+            "label": "требует улучшения (есть неточности)"
+          },
+          {
+            "id": "o4",
+            "label": "допускает предметные ошибки"
+          },
+          {
+            "id": "o5",
+            "label": "не оцениваю: не специалист в предмете"
+          }
+        ],
+        "max_score": 10,
+        "kind": "scored",
+        "origin": "checklist_online_2026-12",
+        "scoring_mode": "direct",
+        "answer_map": {
+          "o1": 10,
+          "o2": 6,
+          "o3": 0,
+          "o4": 0,
+          "o5": "not_applicable"
+        },
+        "allowed_scores": [
+          0,
+          6,
+          10
+        ],
+        "allow_not_applicable": true,
+        "answer_rule_ids": {
+          "o1": "online/4.2/answer/o1",
+          "o2": "online/4.2/answer/o2",
+          "o3": "online/4.2/answer/o3",
+          "o4": "online/4.2/answer/o4",
+          "o5": "online/4.2/answer/o5"
+        }
+      },
+      {
+        "code": "5.1",
+        "label": "Обратная связь",
+        "question_original": "Обратная связь учителя обучающимся (в т.ч. в чате, голосом, через комментарии к заданиям)",
+        "answer_mode": "multiple",
+        "options": [
+          {
+            "id": "o1",
+            "label": "обратная связь конкретная, развивающая"
+          },
+          {
+            "id": "o2",
+            "label": "обратная связь дается формально"
+          },
+          {
+            "id": "o3",
+            "label": "обратная связь не была организована"
+          }
+        ],
+        "max_score": 6,
+        "kind": "scored",
+        "origin": "checklist_online_2026-12",
+        "scoring_mode": "feedback",
+        "allowed_scores": [
+          0,
+          2,
+          4,
+          6
+        ],
+        "allow_not_applicable": false,
+        "baseline_rules": [
+          {
+            "rule_id": "5.1/form/absent",
+            "all_options": [
+              "o3"
+            ],
+            "score": 0
+          },
+          {
+            "rule_id": "5.1/form/mixed",
+            "all_options": [
+              "o1",
+              "o2"
+            ],
+            "score": 4
+          },
+          {
+            "rule_id": "5.1/form/specific",
+            "all_options": [
+              "o1"
+            ],
+            "score": 6
+          },
+          {
+            "rule_id": "5.1/form/formal",
+            "all_options": [
+              "o2"
+            ],
+            "score": 2
+          },
+          {
+            "rule_id": "5.1/form/missing",
+            "otherwise": true,
+            "status": "missing_answer"
+          }
+        ],
+        "form_priority": {
+          "o3": "fixed_zero",
+          "o1_and_o2": "maximum_4"
+        }
+      },
+      {
+        "code": "5.2",
+        "label": "Рефлексия",
+        "question_original": "Рефлексия на уроке",
+        "answer_mode": "single",
+        "options": [
+          {
+            "id": "o1",
+            "label": "содержательная: обучающиеся соотносят результат с целью урока, называют, что получилось и что нужно доработать"
+          },
+          {
+            "id": "o2",
+            "label": "по результатам деятельности: обучающиеся называют, что узнали или сделали, без соотнесения с целью"
+          },
+          {
+            "id": "o3",
+            "label": "эмоциональная: «понравилось / не понравилось», настроение"
+          },
+          {
+            "id": "o4",
+            "label": "рефлексия отсутствует"
+          }
+        ],
+        "max_score": 3,
+        "kind": "scored",
+        "origin": "checklist_online_2026-12",
+        "scoring_mode": "direct",
+        "answer_map": {
+          "o1": 3,
+          "o2": 2,
+          "o3": 1,
+          "o4": 0
+        },
+        "allowed_scores": [
+          0,
+          1,
+          2,
+          3
+        ],
+        "allow_not_applicable": false,
+        "answer_rule_ids": {
+          "o1": "online/5.2/answer/o1",
+          "o2": "online/5.2/answer/o2",
+          "o3": "online/5.2/answer/o3",
+          "o4": "online/5.2/answer/o4"
+        }
+      },
+      {
+        "code": "5.3.1",
+        "label": "Формы контроля",
+        "question_original": "Формы контроля усвоения содержания",
+        "answer_mode": "multiple",
+        "options": [
+          {
+            "id": "o1",
+            "label": "фронтальный опрос"
+          },
+          {
+            "id": "o2",
+            "label": "индивидуальный опрос / письменный опрос"
+          },
+          {
+            "id": "o3",
+            "label": "дидактическая игра"
+          },
+          {
+            "id": "o4",
+            "label": "тестирование (в т.ч. онлайн-тесты, квизы)"
+          },
+          {
+            "id": "o5",
+            "label": "решение задач, упражнений"
+          },
+          {
+            "id": "o6",
+            "label": "другое"
+          }
+        ],
+        "max_score": null,
+        "kind": "descriptive",
+        "origin": "checklist_online_2026-12",
+        "scoring_mode": "descriptive"
+      },
+      {
+        "code": "5.3.2",
+        "label": "Контроль усвоения",
+        "question_original": "Как проводился контроль усвоения содержания",
+        "answer_mode": "single",
+        "options": [
+          {
+            "id": "o1",
+            "label": "на нескольких этапах урока, результаты использованы (разбор ошибок, корректировка)"
+          },
+          {
+            "id": "o2",
+            "label": "проводился, результаты обсуждены с обучающимися"
+          },
+          {
+            "id": "o3",
+            "label": "формально или один раз, результаты не обсуждались"
+          },
+          {
+            "id": "o4",
+            "label": "контроль не проводился"
+          }
+        ],
+        "max_score": 9,
+        "kind": "scored",
+        "origin": "checklist_online_2026-12",
+        "scoring_mode": "direct",
+        "answer_map": {
+          "o1": 9,
+          "o2": 6,
+          "o3": 3,
+          "o4": 0
+        },
+        "allowed_scores": [
+          0,
+          3,
+          6,
+          9
+        ],
+        "allow_not_applicable": false,
+        "answer_rule_ids": {
+          "o1": "online/5.3.2/answer/o1",
+          "o2": "online/5.3.2/answer/o2",
+          "o3": "online/5.3.2/answer/o3",
+          "o4": "online/5.3.2/answer/o4"
+        },
+        "analytics_code": "5.3"
+      },
+      {
+        "code": "5.4",
+        "label": "Виды оценивания",
+        "question_original": "Виды оценивания на уроке",
+        "answer_mode": "multiple",
+        "options": [
+          {
+            "id": "o1",
+            "label": "самооценивание"
+          },
+          {
+            "id": "o2",
+            "label": "взаимооценивание"
+          },
+          {
+            "id": "o3",
+            "label": "экспертное оценивание учителем"
+          },
+          {
+            "id": "o4",
+            "label": "отсутствует"
+          }
+        ],
+        "max_score": null,
+        "kind": "descriptive",
+        "origin": "checklist_online_2026-12",
+        "scoring_mode": "descriptive"
+      },
+      {
+        "code": "6.1",
+        "label": "Способы мотивации",
+        "question_original": "Привлечение внимания и пробуждение интереса к теме через",
+        "answer_mode": "multiple",
+        "options": [
+          {
+            "id": "o1",
+            "label": "учёт индивидуальных, возрастных и психологических особенностей обучающихся"
+          },
+          {
+            "id": "o2",
+            "label": "эмоциональное вовлечение"
+          },
+          {
+            "id": "o3",
+            "label": "вовлечение в разные виды практической деятельности (эвристической, исследовательской, творческой и др.)"
+          },
+          {
+            "id": "o4",
+            "label": "разнообразие приёмов"
+          },
+          {
+            "id": "o5",
+            "label": "постановку актуальной для обучающихся проблемы для рассмотрения и решения в ходе урока"
+          },
+          {
+            "id": "o6",
+            "label": "обращение к имеющемуся личностно значимому и социально значимому опыту обучающихся"
+          },
+          {
+            "id": "o7",
+            "label": "поддержку вопросов обучающихся по теме занятия"
+          },
+          {
+            "id": "o8",
+            "label": "организацию и сопровождение взаимодействия и учебного сотрудничества обучающихся (работа в парах, группах, организация процесса общего обсуждения, сессионные залы)"
+          },
+          {
+            "id": "o9",
+            "label": "другое (вписать свои варианты)"
+          },
+          {
+            "id": "o10",
+            "label": "способы мотивации на уроке не применялись"
+          }
+        ],
+        "max_score": null,
+        "kind": "descriptive",
+        "origin": "checklist_online_2026-12",
+        "scoring_mode": "descriptive"
+      },
+      {
+        "code": "6.2",
+        "label": "Вовлечённость учеников",
+        "question_original": "Вовлечённость учащихся в процесс урока (по видимым признакам: активность в чате, ответы голосом, включение камеры, выполнение интерактивных заданий)",
+        "answer_mode": "single",
+        "options": [
+          {
+            "id": "o1",
+            "label": "100% обучающихся активно вовлечены в урок (через парную, групповую/командную формы работы, включённость в общее обсуждение)"
+          },
+          {
+            "id": "o2",
+            "label": "вовлечены большинство обучающихся (не менее ¾ класса), но некоторые остаются пассивными"
+          },
+          {
+            "id": "o3",
+            "label": "вовлечена только часть класса (сильные ученики, лидеры), большая часть остаётся пассивной"
+          },
+          {
+            "id": "o4",
+            "label": "массовое отсутствие вовлечённости, пассивность класса в целом, имеются эпизоды деструктивного поведения"
+          }
+        ],
+        "max_score": 9,
+        "kind": "scored",
+        "origin": "checklist_online_2026-12",
+        "scoring_mode": "direct",
+        "answer_map": {
+          "o1": 9,
+          "o2": 6,
+          "o3": 3,
+          "o4": 0
+        },
+        "allowed_scores": [
+          0,
+          3,
+          6,
+          9
+        ],
+        "allow_not_applicable": false,
+        "answer_rule_ids": {
+          "o1": "online/6.2/answer/o1",
+          "o2": "online/6.2/answer/o2",
+          "o3": "online/6.2/answer/o3",
+          "o4": "online/6.2/answer/o4"
+        }
+      },
+      {
+        "code": "7.1",
+        "label": "Воспитательный потенциал",
+        "question_original": "На уроке используется содержание, обеспечивающее формирование ценностей Гимназии и традиционных российских духовно-нравственных ценностей с учётом возрастных особенностей обучающихся",
+        "answer_mode": "single",
+        "options": [
+          {
+            "id": "o1",
+            "label": "да"
+          },
+          {
+            "id": "o2",
+            "label": "нет"
+          }
+        ],
+        "max_score": 5,
+        "kind": "scored",
+        "origin": "checklist_online_2026-12",
+        "scoring_mode": "direct",
+        "answer_map": {
+          "o1": 5,
+          "o2": 0
+        },
+        "allowed_scores": [
+          0,
+          5
+        ],
+        "allow_not_applicable": false,
+        "answer_rule_ids": {
+          "o1": "online/7.1/answer/o1",
+          "o2": "online/7.1/answer/o2"
+        }
+      },
+      {
+        "code": "8.1",
+        "label": "Цифровые инструменты",
+        "question_original": "Цифровые инструменты",
+        "answer_mode": "single",
+        "options": [
+          {
+            "id": "o1",
+            "label": "используются сообразно типу урока"
+          },
+          {
+            "id": "o2",
+            "label": "используются нецелесообразно"
+          },
+          {
+            "id": "o3",
+            "label": "не используются"
+          }
+        ],
+        "max_score": null,
+        "kind": "descriptive",
+        "origin": "checklist_online_2026-12",
+        "scoring_mode": "descriptive"
+      },
+      {
+        "code": "8.2",
+        "label": "Наглядные материалы",
+        "question_original": "Качество и уместность наглядных материалов (в т.ч. слайды, схемы, демонстрация экрана, цифровая доска)",
+        "answer_mode": "single",
+        "options": [
+          {
+            "id": "o1",
+            "label": "высокое, уместны"
+          },
+          {
+            "id": "o2",
+            "label": "среднее, не всегда уместны"
+          },
+          {
+            "id": "o3",
+            "label": "низкое, неуместны"
+          },
+          {
+            "id": "o4",
+            "label": "не использовались, что снизило качество урока"
+          },
+          {
+            "id": "o5",
+            "label": "не использовались ввиду специфики урока"
+          }
+        ],
+        "max_score": 3,
+        "kind": "scored",
+        "origin": "checklist_online_2026-12",
+        "scoring_mode": "direct",
+        "answer_map": {
+          "o1": 3,
+          "o2": 2,
+          "o3": 1,
+          "o4": 0,
+          "o5": "not_applicable"
+        },
+        "allowed_scores": [
+          0,
+          1,
+          2,
+          3
+        ],
+        "allow_not_applicable": true,
+        "answer_rule_ids": {
+          "o1": "online/8.2/answer/o1",
+          "o2": "online/8.2/answer/o2",
+          "o3": "online/8.2/answer/o3",
+          "o4": "online/8.2/answer/o4",
+          "o5": "online/8.2/answer/o5"
+        }
+      },
+      {
+        "code": "9.1",
+        "label": "Характер педагогического общения",
+        "question_original": "Характер педагогического общения (с учётом онлайн-среды: голос, чат, реакция на сообщения)",
+        "answer_mode": "single",
+        "options": [
+          {
+            "id": "o1",
+            "label": "общение уважительное, доброжелательное и деловое; учитель внимательно выслушивает ответы, не перебивает без необходимости, даёт время подумать и закончить высказывание"
+          },
+          {
+            "id": "o2",
+            "label": "общение уважительное, но весь урок почти целиком монолог учителя, ученикам почти не дают высказаться"
+          },
+          {
+            "id": "o3",
+            "label": "учитель некорректно обращается к учащимся (фамильярность, ярлыки, насмешки, публичное обесценивание)"
+          }
+        ],
+        "max_score": 6,
+        "kind": "scored",
+        "origin": "checklist_online_2026-12",
+        "scoring_mode": "direct",
+        "answer_map": {
+          "o1": 6,
+          "o2": 1,
+          "o3": 0
+        },
+        "allowed_scores": [
+          0,
+          1,
+          6
+        ],
+        "allow_not_applicable": false,
+        "answer_rule_ids": {
+          "o1": "online/9.1/answer/o1",
+          "o2": "online/9.1/answer/o2",
+          "o3": "online/9.1/answer/o3"
+        }
+      },
+      {
+        "code": "9.2",
+        "label": "Стиль общения",
+        "question_original": "Стиль общения",
+        "answer_mode": "single",
+        "options": [
+          {
+            "id": "o1",
+            "label": "авторитарный"
+          },
+          {
+            "id": "o2",
+            "label": "попустительский"
+          },
+          {
+            "id": "o3",
+            "label": "сотрудничество (координация деятельности обучающихся)"
+          }
+        ],
+        "max_score": null,
+        "kind": "descriptive",
+        "origin": "checklist_online_2026-12",
+        "scoring_mode": "descriptive"
+      },
+      {
+        "code": "9.3",
+        "label": "Психологический климат",
+        "question_original": "Психологический климат урока",
+        "answer_mode": "single",
+        "options": [
+          {
+            "id": "o1",
+            "label": "комфортная атмосфера урока (позитивный настрой на работу у обучающихся)"
+          },
+          {
+            "id": "o2",
+            "label": "атмосфера на уроке не создана (обучающиеся «занимаются своими делами»)"
+          },
+          {
+            "id": "o3",
+            "label": "психологический комфорт отсутствует (напряжённый климат, «страх ошибки» у учащихся)"
+          }
+        ],
+        "max_score": 4,
+        "kind": "scored",
+        "origin": "checklist_online_2026-12",
+        "scoring_mode": "direct",
+        "answer_map": {
+          "o1": 4,
+          "o2": 2,
+          "o3": 0
+        },
+        "allowed_scores": [
+          0,
+          2,
+          4
+        ],
+        "allow_not_applicable": false,
+        "answer_rule_ids": {
+          "o1": "online/9.3/answer/o1",
+          "o2": "online/9.3/answer/o2",
+          "o3": "online/9.3/answer/o3"
+        }
+      },
+      {
+        "code": "10.1",
+        "label": "Домашнее задание",
+        "question_original": "Информация о домашнем задании (русский язык, математика, английский язык)",
+        "answer_mode": "single",
+        "options": [
+          {
+            "id": "o1",
+            "label": "задание дано в достаточном объёме, дан инструктаж по выполнению"
+          },
+          {
+            "id": "o2",
+            "label": "задание дано в достаточном объёме, но после звонка"
+          },
+          {
+            "id": "o3",
+            "label": "задание не соответствует содержанию и целям / избыточно"
+          },
+          {
+            "id": "o4",
+            "label": "задание на уроке не озвучено (обещано позже в ЭЖ или в группе)"
+          },
+          {
+            "id": "o5",
+            "label": "задание не задано (в соответствии с типом урока)"
+          }
+        ],
+        "max_score": 2,
+        "kind": "scored",
+        "origin": "checklist_online_2026-12",
+        "scoring_mode": "direct",
+        "answer_map": {
+          "o1": 2,
+          "o2": 1,
+          "o3": 0,
+          "o4": 0,
+          "o5": "not_applicable"
+        },
+        "allowed_scores": [
+          0,
+          1,
+          2
+        ],
+        "allow_not_applicable": true,
+        "answer_rule_ids": {
+          "o1": "online/10.1/answer/o1",
+          "o2": "online/10.1/answer/o2",
+          "o3": "online/10.1/answer/o3",
+          "o4": "online/10.1/answer/o4",
+          "o5": "online/10.1/answer/o5"
+        },
+        "analytics_code": "3.8"
+      },
+      {
+        "code": "11.1",
+        "label": "Общая оценка",
+        "question_original": "Оцените уровень представленного урока",
+        "answer_mode": "single",
+        "options": [
+          {
+            "id": "o1",
+            "label": "очень высокий"
+          },
+          {
+            "id": "o2",
+            "label": "высокий"
+          },
+          {
+            "id": "o3",
+            "label": "средний"
+          },
+          {
+            "id": "o4",
+            "label": "ниже среднего"
+          },
+          {
+            "id": "o5",
+            "label": "низкий"
+          }
+        ],
+        "max_score": null,
+        "kind": "descriptive",
+        "origin": "checklist_online_2026-12",
+        "scoring_mode": "descriptive"
+      },
+      {
+        "code": "11.2",
+        "label": "Общие выводы",
+        "question_original": "Общие выводы: сформулируйте конкретные наблюдения (положительные моменты, зоны роста), что Вы взяли бы для себя с этого урока",
+        "answer_mode": "text",
+        "max_score": null,
+        "kind": "descriptive",
+        "origin": "checklist_online_2026-12",
+        "scoring_mode": "descriptive"
+      }
+    ],
+    "auto_exceptions": [
+      {
+        "rule_id": "exception/physical_education",
+        "when": "subject",
+        "subjects": [
+          "Физическая культура"
+        ],
+        "not_applicable": [
+          "3.6"
+        ]
+      },
+      {
+        "rule_id": "exception/grades_1_2",
+        "when": "class_grade",
+        "grades": [
+          1,
+          2
+        ],
+        "not_applicable": [
+          "3.6"
+        ]
+      },
+      {
+        "rule_id": "exception/leadership_department",
+        "when": "teacher_department",
+        "departments": [
+          "Кафедра лидерства"
+        ],
+        "not_applicable": [
+          "3.6",
+          "10.1"
+        ],
+        "hidden": [
+          "5.4"
+        ]
+      },
+      {
+        "rule_id": "exception/observer_other_department",
+        "when": "observer_department_differs",
+        "not_applicable": [
+          "4.2"
+        ]
+      },
+      {
+        "rule_id": "exception/online_homework_subjects",
+        "when": "subject_not_in",
+        "subjects": [
+          "Русский язык",
+          "Математика",
+          "Алгебра",
+          "Геометрия",
+          "ТВиС",
+          "Английский язык",
+          "ESL"
+        ],
+        "not_applicable": [
+          "10.1"
+        ]
+      }
+    ],
+    "levels": [
+      {
+        "name": "Очень низкий",
+        "lower_inclusive": 0,
+        "upper_exclusive": 0.4
+      },
+      {
+        "name": "Низкий",
+        "lower_inclusive": 0.4,
+        "upper_exclusive": 0.5
+      },
+      {
+        "name": "Средний",
+        "lower_inclusive": 0.5,
+        "upper_exclusive": 0.7
+      },
+      {
+        "name": "Высокий",
+        "lower_inclusive": 0.7,
+        "upper_exclusive": 0.85
+      },
+      {
+        "name": "Очень высокий",
+        "lower_inclusive": 0.85,
+        "upper_inclusive": 1
+      }
+    ]
+  },
+  "tutor": {
+    "rubric_version": "tutor-online-2026-12",
+    "base_maximum": 12,
+    "not_in_lesson_score": true,
+    "criteria": [
+      {
+        "code": "1.1",
+        "label": "Видимость обучающихся (включены ли камеры)",
+        "max_score": 4,
+        "options": [
+          {
+            "id": "o1",
+            "label": "камеры включены у всех / большинства обучающихся"
+          },
+          {
+            "id": "o2",
+            "label": "камеры включены частично"
+          },
+          {
+            "id": "o3",
+            "label": "камеры выключены у большинства"
+          },
+          {
+            "id": "o4",
+            "label": "камеры выключены у всех"
+          }
+        ],
+        "answer_map": {
+          "o1": 4,
+          "o2": 2,
+          "o3": 1,
+          "o4": 0
+        }
+      },
+      {
+        "code": "1.2",
+        "label": "Расположение обучающихся в кадре (как сидят, что видно)",
+        "max_score": 4,
+        "options": [
+          {
+            "id": "o1",
+            "label": "обучающиеся в кадре, сидят за рабочим местом, поза рабочая"
+          },
+          {
+            "id": "o2",
+            "label": "обучающиеся в кадре, но поза расслабленная (лежат, сидят в неудобном для работы положении)"
+          },
+          {
+            "id": "o3",
+            "label": "обучающиеся частично вне кадра (видно только лицо / часть лица, кадр неустойчивый)"
+          },
+          {
+            "id": "o4",
+            "label": "обучающиеся вне кадра (камера направлена в сторону, виден только фон)"
+          }
+        ],
+        "answer_map": {
+          "o1": 4,
+          "o2": 2,
+          "o3": 1,
+          "o4": 0
+        }
+      },
+      {
+        "code": "1.3",
+        "label": "Внешний вид обучающихся (опрятность)",
+        "max_score": 2,
+        "options": [
+          {
+            "id": "o1",
+            "label": "внешний вид опрятный, соответствует учебной обстановке"
+          },
+          {
+            "id": "o2",
+            "label": "внешний вид в целом опрятный, есть отдельные замечания"
+          },
+          {
+            "id": "o3",
+            "label": "внешний вид неопрятный (небрежная одежда, неопрятная причёска и т.п.)"
+          },
+          {
+            "id": "o4",
+            "label": "оценить невозможно (камеры выключены / низкое качество изображения)"
+          }
+        ],
+        "answer_map": {
+          "o1": 2,
+          "o2": 1,
+          "o3": 0,
+          "o4": "not_applicable"
+        }
+      },
+      {
+        "code": "1.4",
+        "label": "Освещение и качество изображения в кадре обучающихся",
+        "max_score": 2,
+        "options": [
+          {
+            "id": "o1",
+            "label": "достаточное освещение, изображение чёткое"
+          },
+          {
+            "id": "o2",
+            "label": "недостаточное освещение / изображение размытое"
+          },
+          {
+            "id": "o3",
+            "label": "оценить невозможно"
+          }
+        ],
+        "answer_map": {
+          "o1": 2,
+          "o2": 0,
+          "o3": "not_applicable"
+        }
+      }
+    ],
+    "levels": [
+      {
+        "name": "Очень низкий",
+        "lower_inclusive": 0,
+        "upper_exclusive": 0.4
+      },
+      {
+        "name": "Низкий",
+        "lower_inclusive": 0.4,
+        "upper_exclusive": 0.5
+      },
+      {
+        "name": "Средний",
+        "lower_inclusive": 0.5,
+        "upper_exclusive": 0.7
+      },
+      {
+        "name": "Высокий",
+        "lower_inclusive": 0.7,
+        "upper_exclusive": 0.85
+      },
+      {
+        "name": "Очень высокий",
+        "lower_inclusive": 0.85,
+        "upper_inclusive": 1
+      }
+    ]
   }
 }
