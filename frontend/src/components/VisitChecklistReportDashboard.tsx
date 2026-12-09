@@ -1713,6 +1713,19 @@ export default function VisitChecklistReportDashboard({
     });
   const openLesson = (v: ReportVisit) =>
     update({ reportLesson: String(v.id), reportTeacher: null });
+  const canEditRow = (v: ReportVisit) =>
+    Boolean(canEditResponses && projectId && responseById.get(v.id));
+  /** «Редактировать» в списке посещений: открывает карточку урока сразу с формой правки. */
+  const editFromList = (v: ReportVisit) => {
+    setEditingId(v.id);
+    openLesson(v);
+  };
+  useEffect(() => {
+    if (editingId == null) return;
+    const el = document.getElementById(`vcr-response-${editingId}`);
+    if (el && typeof el.scrollIntoView === "function")
+      el.scrollIntoView({ behavior: "smooth", block: "start" });
+  }, [editingId, lessonId]);
   const matchesSearch = (v: ReportVisit) =>
     !search ||
     `${v.teacher} ${v.visitor}`
@@ -1976,6 +1989,7 @@ export default function VisitChecklistReportDashboard({
     visits: ReportVisit[],
     itemCode = "",
     withSelf = true,
+    withEdit = false,
   ) => (
     <Table
       headers={[
@@ -2000,6 +2014,17 @@ export default function VisitChecklistReportDashboard({
             {itemCode && <td>{itemScoreText(v, itemCode)}</td>}
             <td>
               <Score visit={v} />
+              {withEdit && canEditRow(v) ? (
+                <p className={VCD_PDF_HIDE_CLASS}>
+                  <button
+                    type="button"
+                    className="vcr-action"
+                    onClick={() => editFromList(v)}
+                  >
+                    Редактировать
+                  </button>
+                </p>
+              ) : null}
             </td>
             {withSelf && (
               <td>
@@ -2991,7 +3016,11 @@ export default function VisitChecklistReportDashboard({
           <section className="vcr-panel">
             <h3>Исходные ответы</h3>
             {rows.map((v) => (
-              <details key={v.id} open={lessons.length <= 1}>
+              <details
+                key={v.id}
+                id={`vcr-response-${v.id}`}
+                open={lessons.length <= 1 || editingId === v.id}
+              >
                 <summary>
                   {v.self ? "Самоанализ" : shortName(v.visitor)} ·{" "}
                   {dateText(v.date)} · {v.subject}
@@ -3278,7 +3307,7 @@ export default function VisitChecklistReportDashboard({
                   </button>
                 </p>
               )}
-              {renderLessons(paged(filteredLessons), criterionCode)}
+              {renderLessons(paged(filteredLessons), criterionCode, true, true)}
             </>
           )}
           {pagination}

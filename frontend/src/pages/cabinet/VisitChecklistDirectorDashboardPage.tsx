@@ -60,6 +60,7 @@ export default function VisitChecklistDirectorDashboardPage() {
   const [newTeacherIds, setNewTeacherIds] = useState<string[]>([]);
   const [directorSummary, setDirectorSummary] = useState(false);
   const [viewerId, setViewerId] = useState<number | null>(null);
+  const [canEditResponses, setCanEditResponses] = useState(false);
   const [canOpenAnalytics, setCanOpenAnalytics] = useState(false);
   const [liveReady, setLiveReady] = useState(false);
   const [params] = useSearchParams();
@@ -171,6 +172,7 @@ export default function VisitChecklistDirectorDashboardPage() {
         setNewTeacherIds(pack?.draft?.newTeacherIds ?? []);
         setDirectorSummary(pack?.directorSummary === true);
         setViewerId(pack?.viewerId ?? null);
+        setCanEditResponses(pack?.canEditResponses === true);
         setLiveReady(true);
       })
       .catch((error) => {
@@ -253,6 +255,11 @@ export default function VisitChecklistDirectorDashboardPage() {
       ) : (
         <>
           <VisitChecklistReportDashboard
+            projectId={canEditResponses ? projectId : undefined}
+            canEditResponses={canEditResponses}
+            onResponseEdited={(saved) =>
+              setLiveResponses((rows) => rows.map((r) => (r.id === saved.id ? saved : r)))
+            }
             responses={liveResponses}
             checklist={liveChecklist}
             directory={liveDirectory || defaultSeed.directory}
