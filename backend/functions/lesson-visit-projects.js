@@ -17,6 +17,7 @@ const { resolveProjectOwner } = require('./lib/resolve-project-owner');
 const {
   canViewSharedVisitChecklistAnalytics,
   canUseDirectorSummary,
+  canViewVisitDynamics,
   visitChecklistAnalyticsActor,
 } = require('./lib/visit-checklist-analytics-access');
 const { maybeNotifyKhoroshilovVisitChecklist } = require('./lib/khoroshilov-activity-notify');
@@ -423,6 +424,8 @@ async function handleGetLessonVisitProject(pool, user, viaAdminKey, sessionUser,
       directorSummary,
       // Кнопка «Редактировать» у чек-листов: решает сервер по сессии.
       canEditResponses: canEditResponsesFor(user, viaAdminKey, sessionUser),
+      // Раздел «Динамика» и его лист в выгрузке: решает сервер по сессии, ключ API не открывает.
+      canViewDynamics: canViewVisitDynamics(visitChecklistAnalyticsActor(user, sessionUser), viaAdminKey),
       // Собственный номер учётной записи человека: нужен, чтобы при закрытом экране его можно было назвать администратору.
       viewerId: viaAdminKey ? null : visitChecklistAnalyticsActor(user, sessionUser)?.id ?? null,
     });

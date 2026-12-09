@@ -38,6 +38,15 @@ import {
   sortTeachers,
   teacherMetrics,
   veryHighTeachers,
+  dynamicsChangeText,
+  dynamicsChangeTone,
+  dynamicsLessons,
+  dynamicsLevel,
+  dynamicsModules,
+  dynamicsMonths,
+  dynamicsTable,
+  dynamicsTrend,
+  type DynamicsPeriod,
 } from "./reportPresentation.ts";
 // Форма до 4.1 (действовала до 08.11.2026): старые чек-листы и их баллы.
 const seed = JSON.parse(
@@ -721,4 +730,168 @@ test("limiter on real form 4.1: 6.2 and 11.1 limit, 4.2 from an observer of anot
   assert.deepEqual(levelLimitCodes(errors), []);
   // 11.1 «Дисциплина» без баллов: ответ берётся из формы.
   assert.deepEqual(levelLimitCodes(discipline), ["11.1"]);
+});
+
+/* ───── «Динамика посещений» (ТЗ 09.12.2026), условные данные ───── */
+const dynItem = (code: string, value: number | null, max: number, na = false) => ({
+  code, title: code, max, value, na, reason: "", answer: "", sourceId: code, optionIds: [],
+  ruleId: "", version: "", status: value == null && !na ? "missing_answer" : "ok", method: "",
+});
+const dynVisit = (
+  id: number,
+  o: { teacher?: string; department?: string; date?: string; total?: number | null; self?: boolean; online?: boolean; items?: ReturnType<typeof dynItem>[]; pair?: string },
+): ReportVisit => {
+  const teacher = o.teacher ?? "Учитель А";
+  const date = o.date ?? "2026-10-02";
+  const items = o.items ?? [];
+  return {
+    id, teacher, teacherKey: teacher.toLowerCase(), department: o.department ?? "Кафедра 1",
+    date, subject: "Предмет", className: "5А", visitor: `Наблюдатель ${id}`, format: o.self ? "Самоанализ" : "Наблюдение",
+    self: Boolean(o.self), online: Boolean(o.online), rating: 4, ratingOriginal: "", ratingMapped: "",
+    score: { items, subtotal: o.total ?? 0, max: 100, total: o.total === undefined ? 70 : o.total, missing: [] },
+    feedback: "", practice: "", pairKey: o.pair ?? `${teacher.toLowerCase()}|${date}|предмет|5a`,
+  };
+};
+const SEPT: DynamicsPeriod = { id: "s", label: "Сентябрь", from: "2026-09-01", to: "2026-09-30", current: false };
+const OCT: DynamicsPeriod = { id: "o", label: "Октябрь", from: "2026-10-01", to: "2026-10-31", current: false };
+const NOV: DynamicsPeriod = { id: "n", label: "Ноябрь", from: "2026-11-01", to: "2026-11-30", current: false };
+const DEC: DynamicsPeriod = { id: "d", label: "Декабрь", from: "2026-12-01", to: "2026-12-31", current: true };
+const dynTable = (visits: ReportVisit[], extra: Partial<Parameters<typeof dynamicsTable>[0]> = {}) =>
+  dynamicsTable({
+    lessons: dynamicsLessons(visits),
+    periods: [SEPT, OCT, NOV, DEC],
+    tab: "total",
+    mode: "departments",
+    departments: ["Кафедра 1"],
+    teachers: [],
+    ...extra,
+  });
+
+test("Динамика 1: два наблюдателя одного урока дают один урок, % урока = среднее наблюдателей", () => {
+  const lessons = dynamicsLessons([dynVisit(1, { total: 60 }), dynVisit(2, { total: 80 })]);
+  assert.equal(lessons.length, 1);
+  assert.equal(lessons[0].total, 70);
+  const [school] = dynTable([dynVisit(1, { total: 60 }), dynVisit(2, { total: 80 })]);
+  assert.equal(school.cells[1].lessons, 1);
+  assert.equal(school.cells[1].percent, 70);
+});
+
+test("Динамика 2: неполный урок, самоанализ и онлайн-урок в ячейку не попадают", () => {
+  const visits = [
+    dynVisit(1, { total: 90 }),
+    dynVisit(2, { total: null }), // второй наблюдатель того же урока без итога: урок неполный
+    dynVisit(3, { teacher: "Учитель Б", total: 50, self: true }),
+    dynVisit(4, { teacher: "Учитель В", total: 40, online: true }),
+    dynVisit(5, { teacher: "Учитель Г", total: 76 }),
+  ];
+  const [school] = dynTable(visits);
+  assert.equal(school.cells[1].lessons, 1);
+  assert.equal(school.cells[1].percent, 76);
+});
+
+test("Динамика 3: в кафедре учитель с 5 уроками и учитель с 1 уроком весят поровну", () => {
+  const visits = [
+    ...[1, 2, 3, 4, 5].map((d) => dynVisit(d, { teacher: "Учитель А", total: 90, date: `2026-10-0${d}` })),
+    dynVisit(6, { teacher: "Учитель Б", total: 50 }),
+  ];
+  const [school, department] = dynTable(visits);
+  assert.equal(department.cells[1].percent, 70);
+  assert.equal(department.cells[1].lessons, 6);
+  assert.equal(department.cells[1].teachers, 2);
+  assert.equal(school.cells[1].percent, 70);
+});
+
+test("Динамика 4: значок к предыдущему периоду с уроками, пустой период пропускается", () => {
+  assert.equal(dynamicsTrend(70, 74), "up");
+  assert.equal(dynamicsTrend(74, 70), "down");
+  assert.equal(dynamicsTrend(70, 73), "flat");
+  const visits = [
+    dynVisit(1, { total: 70, date: "2026-09-10" }),
+    dynVisit(2, { total: 74, date: "2026-11-10" }),
+    dynVisit(3, { total: 71, date: "2026-12-03" }),
+  ];
+  const [school] = dynTable(visits);
+  assert.deepEqual(school.cells.map((c) => c.trend), [null, null, "up", "flat"]);
+  assert.equal(school.cells[1].percent, null);
+});
+
+test("Динамика 5: «К старту», один период и цвет", () => {
+  const one = dynTable([dynVisit(1, { total: 70 })])[0];
+  assert.equal(dynamicsChangeText(one), "один период");
+  assert.equal(dynamicsChangeTone(one), "plain");
+  const down5 = dynTable([dynVisit(1, { total: 75, date: "2026-09-10" }), dynVisit(2, { total: 70, date: "2026-12-01" })])[0];
+  assert.equal(dynamicsChangeText(down5), "−5 п.");
+  assert.equal(dynamicsChangeTone(down5), "down");
+  const down4 = dynTable([dynVisit(1, { total: 74, date: "2026-09-10" }), dynVisit(2, { total: 70, date: "2026-12-01" })])[0];
+  assert.equal(dynamicsChangeText(down4), "−4 п.");
+  assert.equal(dynamicsChangeTone(down4), "plain");
+  const up5 = dynTable([dynVisit(1, { total: 70, date: "2026-09-10" }), dynVisit(2, { total: 75, date: "2026-12-01" })])[0];
+  assert.equal(dynamicsChangeTone(up5), "up");
+  const same = dynTable([dynVisit(1, { total: 70, date: "2026-09-10" }), dynVisit(2, { total: 70, date: "2026-12-01" })])[0];
+  assert.equal(dynamicsChangeText(same), "+0 п.");
+  const none = dynTable([])[1];
+  assert.equal(dynamicsChangeText(none), "");
+});
+
+test("Динамика 6: склонение числа уроков", () => {
+  assert.deepEqual([1, 2, 5, 11, 21, 22].map(lessonsRu), ["1 урок", "2 урока", "5 уроков", "11 уроков", "21 урок", "22 урока"]);
+});
+
+test("Динамика 8: блок с пунктами «не применимо» считается от оставшегося максимума", () => {
+  const items = [dynItem("6.1", 3, 5), dynItem("6.2", null, 9, true), dynItem("6.3", 2, 5)];
+  const [lesson] = dynamicsLessons([dynVisit(1, { total: 70, items })]);
+  assert.equal(lesson.blocks[5], 50);
+  const rows = dynTable([dynVisit(1, { total: 70, items })], { tab: 5 });
+  assert.equal(rows[0].cells[1].percent, 50);
+  // Второй наблюдатель того же урока: блок урока = среднее наблюдателей.
+  const second = [dynItem("6.1", 5, 5), dynItem("6.2", null, 9, true), dynItem("6.3", 5, 5)];
+  const [both] = dynamicsLessons([dynVisit(1, { total: 70, items }), dynVisit(2, { total: 80, items: second })]);
+  assert.equal(both.blocks[5], 75);
+});
+
+test("Динамика 9: в режиме «Учителя» все учителя кафедры, выбывший не показывается", () => {
+  const visits = [
+    dynVisit(1, { teacher: "Учитель А", total: 80 }),
+    dynVisit(2, { teacher: "Выбывший", total: 40 }),
+  ];
+  const rows = dynTable(visits, {
+    mode: "teachers",
+    department: "Кафедра 1",
+    teachers: [
+      { key: "учитель а", name: "Учитель А", department: "Кафедра 1" },
+      { key: "учитель б", name: "Учитель Б", department: "Кафедра 1" },
+      { key: "выбывший", name: "Выбывший", department: "Кафедра 1" },
+    ],
+    retiredKeys: new Set(["выбывший"]),
+  });
+  assert.deepEqual(rows.map((r) => r.name), ["Кафедра в целом", "Учитель А", "Учитель Б"]);
+  assert.equal(rows[0].cells[1].percent, 80);
+  assert.equal(rows[2].periodsWithLessons, 0);
+  assert.deepEqual(rows[1].cells[1].lessonList, [{ date: "2026-10-02", percent: 80 }]);
+  const departments = dynTable(visits, { retiredKeys: new Set(["выбывший"]) });
+  assert.equal(departments[1].cells[1].percent, 80);
+  assert.equal(departments[1].cells[1].teachers, 1);
+});
+
+test("Динамика: месяцы с сентября по текущий, модули только из заданного списка", () => {
+  const months = dynamicsMonths(new Date(2026, 11, 9));
+  assert.deepEqual(months.map((m) => m.label), ["Сентябрь", "Октябрь", "Ноябрь", "Декабрь"]);
+  assert.deepEqual(months.map((m) => m.current), [false, false, false, true]);
+  assert.equal(months[0].from, "2026-09-01");
+  assert.equal(months[3].to, "2026-12-31");
+  assert.deepEqual(dynamicsModules(new Date(2026, 11, 9), []), []);
+  const modules = dynamicsModules(new Date(2026, 11, 9), [
+    { name: "Модуль 2", from: "2026-11-01", to: "2026-12-31" },
+    { name: "Модуль 0", from: "2026-06-01", to: "2026-08-31" },
+    { name: "Модуль 1", from: "2026-09-01", to: "2026-10-31" },
+    { name: "Модуль 3", from: "2027-01-10", to: "2027-03-31" },
+  ]);
+  assert.deepEqual(modules.map((m) => [m.label, m.current]), [["Модуль 1", false], ["Модуль 2", true]]);
+  const real = dynamicsModules(new Date(2026, 11, 9));
+  assert.deepEqual(real.map((m) => [m.label, m.from, m.to, m.current]), [
+    ["1-й модуль", "2026-09-01", "2026-11-08", false],
+    ["2-й модуль", "2026-11-09", "2027-01-10", true],
+  ]);
+  assert.equal(dynamicsLevel(84.6), 4);
+  assert.equal(dynamicsLevel(null), -1);
 });

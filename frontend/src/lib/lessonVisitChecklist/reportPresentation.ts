@@ -1542,3 +1542,309 @@ export function onlineItemStats(
     };
   });
 }
+
+/* ───────────── «Динамика посещений» (ТЗ 09.12.2026) ───────────── */
+
+/**
+ * Модули учебного года для «Динамики» (единственное место дат). Источник: годовой календарный график
+ * 2026/2027 от Иры (09.12.2026). Модуль включает каникулы после него, чтобы урок в каникулы у части
+ * классов не выпадал из таблицы. Пустой список: «По модулям» недоступен, таблица строится по месяцам.
+ */
+export const VISIT_DYNAMICS_MODULES: { name: string; from: string; to: string }[] = [
+  { name: "1-й модуль", from: "2026-09-01", to: "2026-11-08" },
+  { name: "2-й модуль", from: "2026-11-09", to: "2027-01-10" },
+  { name: "3-й модуль", from: "2027-01-11", to: "2027-03-08" },
+  { name: "4-й модуль", from: "2027-03-09", to: "2027-05-10" },
+  { name: "5-й модуль", from: "2027-05-11", to: "2027-06-30" },
+];
+
+export type DynamicsPeriod = {
+  id: string;
+  /** «Сентябрь», «1 модуль». */
+  label: string;
+  from: string;
+  to: string;
+  /** Период идёт сейчас: подпись «· идёт». */
+  current: boolean;
+};
+const MONTH_NAMES = [
+  "Январь", "Февраль", "Март", "Апрель", "Май", "Июнь",
+  "Июль", "Август", "Сентябрь", "Октябрь", "Ноябрь", "Декабрь",
+];
+const localIso = (d: Date) =>
+  `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+
+/** Месяцы с месяца REPORT_START по текущий; текущий помечен «идёт». */
+export function dynamicsMonths(now = new Date(), start = REPORT_START): DynamicsPeriod[] {
+  const today = localIso(now);
+  const out: DynamicsPeriod[] = [];
+  let year = Number(start.slice(0, 4)),
+    month = Number(start.slice(5, 7));
+  while (`${year}-${String(month).padStart(2, "0")}` <= today.slice(0, 7)) {
+    const mm = String(month).padStart(2, "0");
+    const last = new Date(year, month, 0).getDate();
+    const from = `${year}-${mm}-01`,
+      to = `${year}-${mm}-${String(last).padStart(2, "0")}`;
+    out.push({
+      id: `${year}-${mm}`,
+      label: MONTH_NAMES[month - 1],
+      from: from < start ? start : from,
+      to,
+      current: from <= today && today <= to,
+    });
+    month += 1;
+    if (month > 12) {
+      month = 1;
+      year += 1;
+    }
+  }
+  return out;
+}
+
+/** Модули, начавшиеся к сегодняшнему дню и не закончившиеся раньше REPORT_START. */
+export function dynamicsModules(
+  now = new Date(),
+  modules = VISIT_DYNAMICS_MODULES,
+  start = REPORT_START,
+): DynamicsPeriod[] {
+  const today = localIso(now);
+  return [...modules]
+    .filter((m) => m.from <= today && m.to >= start)
+    .sort((a, b) => a.from.localeCompare(b.from))
+    .map((m) => ({
+      id: `module:${m.from}`,
+      label: m.name,
+      from: m.from < start ? start : m.from,
+      to: m.to,
+      current: m.from <= today && today <= m.to,
+    }));
+}
+
+export type DynamicsLesson = {
+  key: string;
+  teacherKey: string;
+  teacher: string;
+  department: string;
+  date: string;
+  /** Итог урока, % (та же функция, что средний итог учителя). */
+  total: number;
+  /** % по 9 блокам (как blockPercents): среднее по наблюдателям урока; null, если блок не оценивался. */
+  blocks: (number | null)[];
+};
+
+/** % блока одного чек-листа: сумма баллов / сумма максимумов без «не применимо». */
+function observationBlockPercent(v: ReportVisit, index: number): number | null {
+  const items = v.score.items.filter(
+    (i) => i.code.startsWith(`${index + 1}.`) && !i.na && i.value != null,
+  );
+  const max = items.reduce((n, i) => n + i.max, 0);
+  return max ? (items.reduce((n, i) => n + i.value!, 0) / max) * 100 : null;
+}
+
+/**
+ * Уроки для «Динамики»: урок = pairKey (несколько наблюдателей дают один урок), только полные
+ * (итог у всех наблюдателей), без самоанализов и без онлайн-уроков (у онлайн-чек-листа другие пункты).
+ */
+export function dynamicsLessons(visits: ReportVisit[], start = REPORT_START): DynamicsLesson[] {
+  const out: DynamicsLesson[] = [];
+  for (const lesson of lessonObservations(visits)) {
+    if (!lesson.date || lesson.date < start) continue;
+    const group = lesson.observations || [lesson];
+    if (group.some((v) => v.online)) continue;
+    if (lesson.score.total == null || !group.every((v) => v.score.total != null)) continue;
+    const total = scorePercent(lesson);
+    if (total == null) continue;
+    out.push({
+      key: lesson.pairKey || `response:${lesson.id}`,
+      teacherKey: lesson.teacherKey,
+      teacher: lesson.teacher,
+      department: lesson.department,
+      date: lesson.date,
+      total,
+      blocks: SECTION_NAMES.map((_, index) =>
+        meanOf(group.map((v) => observationBlockPercent(v, index))),
+      ),
+    });
+  }
+  return out;
+}
+
+/** Вкладка: «total» итог или номер блока 0…8. */
+export type DynamicsTab = "total" | number;
+export type DynamicsTrend = "up" | "down" | "flat";
+export type DynamicsCell = {
+  /** Точный % (среднее); на экране округляется до целого. */
+  percent: number | null;
+  lessons: number;
+  teachers: number;
+  /** Только у учителя: уроки периода «02.10 · 74%». */
+  lessonList: { date: string; percent: number }[];
+  /** Значок к предыдущему периоду с уроками; в первом периоде с уроками нет. */
+  trend: DynamicsTrend | null;
+};
+export type DynamicsRow = {
+  key: string;
+  name: string;
+  kind: "total" | "department" | "teacher";
+  cells: DynamicsCell[];
+  /** Последний период с уроками минус первый, в пунктах (по округлённым %); null, если таких периодов меньше двух. */
+  change: number | null;
+  /** Сколько периодов с уроками. */
+  periodsWithLessons: number;
+};
+
+export const DYNAMICS_TREND_STEP = 4;
+export const DYNAMICS_CHANGE_STEP = 5;
+const lessonValue = (l: DynamicsLesson, tab: DynamicsTab) =>
+  tab === "total" ? l.total : l.blocks[tab] ?? null;
+const inPeriod = (l: DynamicsLesson, p: DynamicsPeriod) => l.date >= p.from && l.date <= p.to;
+
+function teacherCell(lessons: DynamicsLesson[], tab: DynamicsTab): DynamicsCell {
+  const valued = lessons
+    .map((l) => ({ date: l.date, percent: lessonValue(l, tab) }))
+    .filter((x): x is { date: string; percent: number } => x.percent != null)
+    .sort((a, b) => a.date.localeCompare(b.date));
+  return {
+    percent: meanOf(valued.map((x) => x.percent)),
+    lessons: valued.length,
+    teachers: valued.length ? 1 : 0,
+    lessonList: valued,
+    trend: null,
+  };
+}
+/** Кафедра и «Гимназия»: сначала среднее каждого учителя, потом учителя поровну. */
+function groupCell(lessons: DynamicsLesson[], tab: DynamicsTab): DynamicsCell {
+  const byTeacher = new Map<string, DynamicsLesson[]>();
+  for (const l of lessons) byTeacher.set(l.teacherKey, [...(byTeacher.get(l.teacherKey) || []), l]);
+  const cells = [...byTeacher.values()].map((ls) => teacherCell(ls, tab)).filter((c) => c.percent != null);
+  return {
+    percent: meanOf(cells.map((c) => c.percent)),
+    lessons: cells.reduce((n, c) => n + c.lessons, 0),
+    teachers: cells.length,
+    lessonList: [],
+    trend: null,
+  };
+}
+export function dynamicsTrend(previous: number, current: number): DynamicsTrend {
+  const diff = Math.round(current) - Math.round(previous);
+  return diff >= DYNAMICS_TREND_STEP ? "up" : diff <= -DYNAMICS_TREND_STEP ? "down" : "flat";
+}
+function finishRow(row: Omit<DynamicsRow, "change" | "periodsWithLessons">): DynamicsRow {
+  let previous: number | null = null;
+  const valued: number[] = [];
+  for (const cell of row.cells) {
+    if (cell.percent == null) continue;
+    if (previous != null) cell.trend = dynamicsTrend(previous, cell.percent);
+    previous = cell.percent;
+    valued.push(cell.percent);
+  }
+  return {
+    ...row,
+    periodsWithLessons: valued.length,
+    change: valued.length >= 2 ? Math.round(valued[valued.length - 1]) - Math.round(valued[0]) : null,
+  };
+}
+/** «−9 п.», «+0 п.», «один период» или пусто. */
+export function dynamicsChangeText(row: Pick<DynamicsRow, "change" | "periodsWithLessons">): string {
+  if (!row.periodsWithLessons) return "";
+  if (row.change == null) return "один период";
+  return `${row.change < 0 ? "−" : "+"}${Math.abs(row.change)} п.`;
+}
+/** Цвет «К старту»: от −5 бордовым, от +5 тёмно-синим, иначе обычным. */
+export function dynamicsChangeTone(row: Pick<DynamicsRow, "change">): "down" | "up" | "plain" {
+  if (row.change == null) return "plain";
+  return row.change <= -DYNAMICS_CHANGE_STEP ? "down" : row.change >= DYNAMICS_CHANGE_STEP ? "up" : "plain";
+}
+const lastPercent = (row: DynamicsRow) =>
+  [...row.cells].reverse().find((c) => c.percent != null)?.percent ?? null;
+
+/**
+ * Таблица «Динамики»: первая строка «Гимназия» (кафедры) или «Кафедра в целом» (учителя),
+ * остальные по последнему % по убыванию, без уроков в конце.
+ * teachers: справочник без выбывших; в режиме «Учителя» показываются все учителя кафедры, даже без посещений.
+ */
+export function dynamicsTable(params: {
+  lessons: DynamicsLesson[];
+  periods: DynamicsPeriod[];
+  tab: DynamicsTab;
+  mode: "departments" | "teachers";
+  departments: string[];
+  department?: string;
+  teachers: { key: string; name: string; department: string }[];
+  /** Ключи выбывших учителей (retiredTeachers): не показываются и не входят в средние. */
+  retiredKeys?: Set<string>;
+}): DynamicsRow[] {
+  const { periods, tab, mode } = params;
+  const retired = params.retiredKeys || new Set<string>();
+  const lessons = params.lessons.filter(
+    (l) => !retired.has(l.teacherKey) && periods.some((p) => inPeriod(l, p)),
+  );
+  const cellsOf = (ls: DynamicsLesson[], cell: typeof groupCell) =>
+    periods.map((p) => cell(ls.filter((l) => inPeriod(l, p)), tab));
+  const sortRows = (rows: DynamicsRow[]) =>
+    rows.sort((a, b) => {
+      const la = lastPercent(a),
+        lb = lastPercent(b);
+      if (la == null || lb == null) return (la == null ? 1 : 0) - (lb == null ? 1 : 0) || a.name.localeCompare(b.name, "ru");
+      return Math.round(lb) - Math.round(la) || lb - la || a.name.localeCompare(b.name, "ru");
+    });
+  if (mode === "departments") {
+    const names = [...new Set([...params.departments, ...lessons.map((l) => l.department)])];
+    const rows = names.map((name) =>
+      finishRow({
+        key: `department:${name}`,
+        name,
+        kind: "department",
+        cells: cellsOf(lessons.filter((l) => l.department === name), groupCell),
+      }),
+    );
+    return [
+      finishRow({ key: "total", name: "Гимназия", kind: "total", cells: cellsOf(lessons, groupCell) }),
+      ...sortRows(rows),
+    ];
+  }
+  const department = params.department || "";
+  const own = lessons.filter((l) => l.department === department);
+  const roster = params.teachers.filter((t) => t.department === department && !retired.has(t.key));
+  const keys = new Set(roster.map((t) => t.key));
+  const rows = roster.map((t) =>
+    finishRow({
+      key: t.key,
+      name: t.name,
+      kind: "teacher",
+      cells: cellsOf(own.filter((l) => l.teacherKey === t.key), teacherCell),
+    }),
+  );
+  return [
+    finishRow({
+      key: "total",
+      name: "Кафедра в целом",
+      kind: "total",
+      // В строку кафедры идут только учителя из справочника (выбывшие не показываются и не считаются).
+      cells: cellsOf(own.filter((l) => keys.has(l.teacherKey)), groupCell),
+    }),
+    ...sortRows(rows),
+  ];
+}
+
+/** Цвета «Динамики» (как в мониторинге тестирований). Пороги те же, что в levelIndex; индекс как в LEVELS. */
+export const DYNAMICS_CELLS = [
+  { border: "#7A1F1F", bg: "#F5E3E3", ink: "#7A1F1F" },
+  { border: "#A33A3A", bg: "#FFFFFF", ink: "#A33A3A" },
+  { border: "#C9B48A", bg: "#F6F0E4", ink: "#5E5132" },
+  { border: "#8FB3B3", bg: "#EEF4F3", ink: "#3B6464" },
+  { border: "#2E4A5C", bg: "#E6EDF1", ink: "#22384A" },
+];
+export const DYNAMICS_EMPTY_CELL = { border: "#D5D9DF", bg: "#FFFFFF", ink: "#9AA1AB" };
+/** Уровень ячейки по показанному (округлённому) проценту. */
+export function dynamicsLevel(percent: number | null): number {
+  return percent == null ? -1 : levelIndex(Math.round(percent));
+}
+
+/** Полные названия блоков из формы (секции 1…9), иначе короткие из SECTION_NAMES. */
+export function dynamicsBlockTitles(sections: { id?: string; title?: string }[] | undefined): string[] {
+  return SECTION_NAMES.map((short, index) => {
+    const title = (sections || []).find((s) => s.id === `sec_${index}`)?.title?.trim();
+    return title ? title.replace(/^\d+[.)]\s*/, "") : short;
+  });
+}

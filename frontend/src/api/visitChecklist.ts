@@ -54,6 +54,8 @@ export async function getLessonVisitProject(
   viewerId: number | null;
   /** Сервер разрешил этому пользователю править отправленные чек-листы (по его сессии). */
   canEditResponses: boolean;
+  /** Сервер открыл этому пользователю раздел «Динамика» (по его сессии). */
+  canViewDynamics: boolean;
 }> {
   const res = await apiFetch(`${API_BASE}/api/lesson-visit-projects/${projectId}`, { headers: adminHeaders() });
   const data = await parseJson<{
@@ -63,6 +65,7 @@ export async function getLessonVisitProject(
     directorSummary?: boolean;
     viewerId?: number | null;
     canEditResponses?: boolean;
+    canViewDynamics?: boolean;
     error?: string;
     message?: string;
   }>(res);
@@ -74,6 +77,7 @@ export async function getLessonVisitProject(
     directorSummary: data.directorSummary === true,
     viewerId: typeof data.viewerId === 'number' ? data.viewerId : null,
     canEditResponses: data.canEditResponses === true,
+    canViewDynamics: data.canViewDynamics === true,
   };
 }
 

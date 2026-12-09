@@ -128,7 +128,30 @@ function canUseDirectorSummary(sessionUser, access = DIRECTOR_SUMMARY_ACCESS) {
   return Boolean(email) && directorSummaryEmails(access).includes(email);
 }
 
+/**
+ * Раздел «Динамика» в аналитике посещений и лист «Динамика» в выгрузке (ТЗ 09.12.2026).
+ * Видят только записи с этими ключами из VISIT_CHECKLIST_ANALYTICS_PEOPLE (совпадение по почте или ФИО серверной сессии),
+ * как кнопку «Редактировать». Полный доступ администратора («*»), права аналитики и ключ API раздел не открывают.
+ * Список меняется только здесь (решение Иры 09.12.2026: ключи в коде, как у кнопки «Редактировать»).
+ */
+const VISIT_DYNAMICS_PERSON_KEYS = ['kostyukovich', 'khoroshilov', 'novozhilov'];
+
+/** Ключ записи того, кому открыт раздел «Динамика»; null, если раздел закрыт. */
+function visitDynamicsViewerKey(sessionUser, keys = VISIT_DYNAMICS_PERSON_KEYS) {
+  if (!sessionUser) return null;
+  const person = findVisitChecklistAnalyticsPerson(sessionUser);
+  return person && keys.includes(person.key) ? person.key : null;
+}
+
+/** Ключ API (viaAdminKey) раздел не открывает. */
+function canViewVisitDynamics(sessionUser, viaAdminKey, keys = VISIT_DYNAMICS_PERSON_KEYS) {
+  return !viaAdminKey && Boolean(visitDynamicsViewerKey(sessionUser, keys));
+}
+
 module.exports = {
+  VISIT_DYNAMICS_PERSON_KEYS,
+  visitDynamicsViewerKey,
+  canViewVisitDynamics,
   DIRECTOR_SUMMARY_ACCESS,
   canUseDirectorSummary,
   VISIT_CHECKLIST_ANALYTICS_PEOPLE,

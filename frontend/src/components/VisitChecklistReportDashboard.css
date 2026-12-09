@@ -1230,3 +1230,227 @@ small.vcr-edited {
   font-weight: 600;
   line-height: 1.3;
 }
+
+/* «Динамика посещений» (ТЗ 09.12.2026): вид по прототипу Иры и мониторингу тестирований. */
+.vcr-dyn h3 {
+  font-size: 1.35rem;
+  font-weight: 800;
+  margin: 0 0 6px;
+}
+.vcr-dyn-desc {
+  margin: 0 0 16px;
+  color: #333;
+  line-height: 1.5;
+}
+.vcr-dyn-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px 14px;
+  margin-bottom: 14px;
+}
+.vcr-dyn-switch,
+.vcr-dyn-tabs {
+  display: inline-flex;
+  flex-wrap: wrap;
+  border: 1px solid #e1e4e8;
+  border-radius: 12px;
+  overflow: hidden;
+  background: #fff;
+}
+.vcr-dyn-switch button,
+.vcr-dyn-tabs button {
+  border: 0;
+  border-right: 1px solid #e1e4e8;
+  background: #fff;
+  color: #3a3a3a;
+  font: inherit;
+  font-weight: 600;
+  padding: 9px 16px;
+  cursor: pointer;
+}
+.vcr-dyn-tabs button {
+  font-size: 0.8rem;
+  padding: 9px 9px;
+}
+.vcr-dyn-switch button:last-child,
+.vcr-dyn-tabs button:last-child {
+  border-right: 0;
+}
+.vcr-dyn-switch button[aria-pressed="true"],
+.vcr-dyn-tabs button[aria-current="page"] {
+  background: #f1edec;
+  color: #a3262a;
+}
+.vcr-dyn-switch button:disabled {
+  color: #9aa1ab;
+  cursor: not-allowed;
+}
+.vcr-dyn-controls select {
+  font: inherit;
+  padding: 8px 12px;
+  border: 1px solid #e1e4e8;
+  border-radius: 12px;
+  background: #fff;
+}
+.vcr-dyn-tabs {
+  margin-bottom: 16px;
+}
+.vcr-dyn-scroll {
+  overflow-x: auto;
+}
+.vcr-dyn-table {
+  width: 100%;
+  border-collapse: collapse;
+}
+.vcr-dyn-table thead th {
+  background: #f6f7f9;
+  color: #5b6470;
+  font-size: 0.85rem;
+  font-weight: 600;
+  padding: 14px 12px;
+  text-align: center;
+  white-space: nowrap;
+}
+.vcr-dyn-table thead th:first-child {
+  text-align: left;
+  padding-left: 18px;
+}
+.vcr-dyn-table tbody th,
+.vcr-dyn-table tbody td {
+  background: #fff;
+  border-bottom: 1px solid #eceef1;
+  padding: 10px 12px;
+  text-align: center;
+  vertical-align: middle;
+}
+.vcr-dyn-table tbody th {
+  text-align: left;
+  font-size: 1.05rem;
+  font-weight: 400;
+  color: #1f2933;
+  padding-left: 18px;
+  white-space: nowrap;
+}
+.vcr-dyn-table tbody th .vcr-link {
+  text-align: left;
+  font: inherit;
+  color: inherit;
+  text-decoration: underline;
+  text-decoration-color: #c9ced6;
+  text-underline-offset: 4px;
+}
+.vcr-dyn-table tbody tr.vcr-dyn-total th,
+.vcr-dyn-table tbody tr.vcr-dyn-total td {
+  background: #fafafb;
+}
+.vcr-dyn-table tbody tr.vcr-dyn-total th {
+  font-weight: 800;
+}
+.vcr-dyn-cell {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  min-width: 110px;
+  min-height: 56px;
+  border: 2px solid;
+  border-radius: 7px;
+  cursor: default;
+}
+.vcr-dyn-cell strong {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  font-size: 1.2rem;
+  font-weight: 800;
+}
+.vcr-dyn-cell small {
+  font-size: 0.78rem;
+  font-weight: 600;
+  opacity: 0.85;
+  margin-top: 1px;
+}
+.vcr-dyn-cell--empty {
+  border-style: dashed;
+  background: #fff;
+  font-size: 0.95rem;
+  font-weight: 400;
+}
+.vcr-dyn-trend {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  font-size: 0.75rem;
+}
+.vcr-dyn-trend--up {
+  color: #22384a;
+}
+.vcr-dyn-trend--down {
+  color: #a3262a;
+}
+.vcr-dyn-trend--flat {
+  border-radius: 50%;
+  background: #fff;
+  border: 1.5px solid #c9ced6;
+}
+.vcr-dyn-trend--flat::after {
+  content: "";
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #333;
+}
+.vcr-dyn-change {
+  white-space: nowrap;
+  font-size: 1.15rem;
+  font-weight: 800;
+}
+.vcr-dyn-change--down {
+  color: #a3262a;
+}
+.vcr-dyn-change--up {
+  color: #22384a;
+}
+.vcr-dyn-change--single {
+  color: #8a919b;
+  font-size: 1rem;
+  font-weight: 400;
+}
+.vcr-dyn-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px 22px;
+  margin-top: 18px;
+  font-size: 0.85rem;
+  color: #4b5563;
+}
+.vcr-dyn-legend span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.vcr-dyn-legend i {
+  display: inline-block;
+  width: 30px;
+  height: 18px;
+  border: 2px solid;
+  border-radius: 4px;
+}
+.vcr-dyn-legend__empty {
+  border-style: dashed !important;
+  background: #fff;
+}
+.vcr-dyn-howto {
+  margin: 16px 0 0;
+  padding-top: 12px;
+  border-top: 1px solid #eceef1;
+  font-size: 0.88rem;
+  color: #4b5563;
+  line-height: 1.55;
+}
+.vcr-dyn-howto b {
+  color: #1f2933;
+}

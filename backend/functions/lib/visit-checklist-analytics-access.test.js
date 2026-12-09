@@ -70,3 +70,33 @@ test('does not grant by surname alone or to other staff', () => {
   );
   assert.equal(canViewSharedVisitChecklistAnalytics({ role: 'admin' }), false);
 });
+
+test('«Динамика»: только три ключа из списка, без «*», прав аналитики и ключа API', () => {
+  const access = require('./visit-checklist-analytics-access');
+  const byKey = (key) => access.VISIT_CHECKLIST_ANALYTICS_PEOPLE.find((p) => p.key === key);
+  const session = (key) => ({ id: 1000, email: byKey(key).emails[0], permissions: [] });
+  const env = access.VISIT_DYNAMICS_PERSON_KEYS;
+  assert.equal(access.VISIT_DYNAMICS_PERSON_KEYS.length, 3);
+  for (const key of access.VISIT_DYNAMICS_PERSON_KEYS) {
+    assert.ok(byKey(key), key);
+    assert.equal(access.canViewVisitDynamics(session(key), false, env), true, key);
+    // Ключ API не открывает раздел даже вместе с сессией из списка.
+    assert.equal(access.canViewVisitDynamics(session(key), true, env), false, key);
+  }
+  for (const person of access.VISIT_CHECKLIST_ANALYTICS_PEOPLE.filter((p) => !access.VISIT_DYNAMICS_PERSON_KEYS.includes(p.key)))
+    assert.equal(access.canViewVisitDynamics(session(person.key), false, env), false, person.key);
+  // Руководитель кафедры, замдиректора, учитель, полный доступ администратора и права аналитики.
+  for (const permissions of [['pulse.department.head'], ['pulse.director.checklist'], ['pulse.analytics.all'], ['*'], []])
+    assert.equal(access.canViewVisitDynamics({ id: 2000, email: 'teacher@example.org', permissions }, false, env), false);
+  assert.equal(access.canViewVisitDynamics(null, true, env), false);
+  assert.equal(access.canViewVisitDynamics(null, false, env), false);
+});
+
+test('«Динамика»: список ключей меняется в одном месте', () => {
+  const access = require('./visit-checklist-analytics-access');
+  const [first, second] = access.VISIT_DYNAMICS_PERSON_KEYS;
+  const session = (key) => ({ email: access.VISIT_CHECKLIST_ANALYTICS_PEOPLE.find((p) => p.key === key).emails[0] });
+  assert.equal(access.canViewVisitDynamics(session(first), false, [first]), true);
+  assert.equal(access.canViewVisitDynamics(session(second), false, [first]), false);
+  assert.equal(access.canViewVisitDynamics(session(first), false, []), false);
+});
