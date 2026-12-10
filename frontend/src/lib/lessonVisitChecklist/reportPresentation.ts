@@ -1637,6 +1637,8 @@ export function dynamicsModules(
 
 export type DynamicsLesson = {
   key: string;
+  /** Номер урока в аналитике (как у lessonObservations): по нему открывается карточка урока. */
+  id: number;
   teacherKey: string;
   teacher: string;
   department: string;
@@ -1671,6 +1673,7 @@ export function dynamicsLessons(visits: ReportVisit[], start = REPORT_START): Dy
     if (total == null) continue;
     out.push({
       key: lesson.pairKey || `response:${lesson.id}`,
+      id: lesson.id,
       teacherKey: lesson.teacherKey,
       teacher: lesson.teacher,
       department: lesson.department,
@@ -1692,8 +1695,8 @@ export type DynamicsCell = {
   percent: number | null;
   lessons: number;
   teachers: number;
-  /** Только у учителя: уроки периода «02.10 · 74%». */
-  lessonList: { date: string; percent: number }[];
+  /** Только у учителя: уроки периода «02.10 · 74%» (id: карточка урока). */
+  lessonList: { id: number; date: string; percent: number }[];
   /** Значок к предыдущему периоду с уроками; в первом периоде с уроками нет. */
   trend: DynamicsTrend | null;
 };
@@ -1716,8 +1719,8 @@ const inPeriod = (l: DynamicsLesson, p: DynamicsPeriod) => l.date >= p.from && l
 
 function teacherCell(lessons: DynamicsLesson[], tab: DynamicsTab): DynamicsCell {
   const valued = lessons
-    .map((l) => ({ date: l.date, percent: lessonValue(l, tab) }))
-    .filter((x): x is { date: string; percent: number } => x.percent != null)
+    .map((l) => ({ id: l.id, date: l.date, percent: lessonValue(l, tab) }))
+    .filter((x): x is { id: number; date: string; percent: number } => x.percent != null)
     .sort((a, b) => a.date.localeCompare(b.date));
   return {
     percent: meanOf(valued.map((x) => x.percent)),
@@ -1777,6 +1780,8 @@ const lastPercent = (row: DynamicsRow) =>
  * Таблица «Динамики»: первая строка «Гимназия» (кафедры) или «Кафедра в целом» (учителя),
  * остальные по последнему % по убыванию, без уроков в конце.
  * teachers: справочник без выбывших; в режиме «Учителя» показываются все учителя кафедры, даже без посещений.
+ * Режим «Учителя» без кафедры (поиск по ФИО на вкладке «Динамика»): учителя всех кафедр из teacherKeys,
+ * первая строка «Найденные учителя в целом».
  */
 export function dynamicsTable(params: {
   lessons: DynamicsLesson[];
@@ -1788,6 +1793,8 @@ export function dynamicsTable(params: {
   teachers: { key: string; name: string; department: string }[];
   /** Ключи выбывших учителей (retiredTeachers): не показываются и не входят в средние. */
   retiredKeys?: Set<string>;
+  /** Только эти учителя (поиск по ФИО, подразделение). Не задано: все. */
+  teacherKeys?: Set<string>;
 }): DynamicsRow[] {
   const { periods, tab, mode } = params;
   const retired = params.retiredKeys || new Set<string>();
@@ -1819,8 +1826,13 @@ export function dynamicsTable(params: {
     ];
   }
   const department = params.department || "";
-  const own = lessons.filter((l) => l.department === department);
-  const roster = params.teachers.filter((t) => t.department === department && !retired.has(t.key));
+  const own = department ? lessons.filter((l) => l.department === department) : lessons;
+  const roster = params.teachers.filter(
+    (t) =>
+      (!department || t.department === department) &&
+      !retired.has(t.key) &&
+      (!params.teacherKeys || params.teacherKeys.has(t.key)),
+  );
   const keys = new Set(roster.map((t) => t.key));
   const rows = roster.map((t) =>
     finishRow({
@@ -1833,13 +1845,110 @@ export function dynamicsTable(params: {
   return [
     finishRow({
       key: "total",
-      name: "Кафедра в целом",
+      name: department ? "Кафедра в целом" : "Найденные учителя в целом",
       kind: "total",
       // В строку кафедры идут только учителя из справочника (выбывшие не показываются и не считаются).
       cells: cellsOf(own.filter((l) => keys.has(l.teacherKey)), groupCell),
     }),
     ...sortRows(rows),
   ];
+}
+
+/**
+ * «Динамика по модулям» в карточке учителя: строка «Итог» и по строке на каждый блок.
+ * Считается той же dynamicsTable по одному учителю, поэтому цифры совпадают с таблицей «Динамики».
+ */
+export function dynamicsTeacherRows(params: {
+  lessons: DynamicsLesson[];
+  periods: DynamicsPeriod[];
+  teacher: { key: string; name: string; department: string };
+}): { tab: DynamicsTab; row: DynamicsRow }[] {
+  const tabs: DynamicsTab[] = ["total", ...SECTION_NAMES.map((_, index) => index)];
+  return tabs.map((tab) => {
+    const rows = dynamicsTable({
+      lessons: params.lessons.filter((l) => l.teacherKey === params.teacher.key),
+      periods: params.periods,
+      tab,
+      mode: "teachers",
+      departments: [params.teacher.department],
+      department: params.teacher.department,
+      teachers: [params.teacher],
+    });
+    return { tab, row: rows.find((r) => r.kind === "teacher")! };
+  });
+}
+
+/**
+ * Учителя подразделения для фильтра «Подразделение» (ключи reportPersonKey). Пустой unit: null, фильтра нет.
+ * Подразделение приходит из справочника сотрудников по учителю, у урока своего подразделения нет.
+ */
+export function dynamicsUnitKeys(
+  directory: Pick<LessonVisitDirectory, "teachers">,
+  staffUnits: Record<string, string[]> | undefined,
+  unit: string,
+): Set<string> | null {
+  if (!unit) return null;
+  const keys = new Set<string>();
+  for (const t of directory.teachers) {
+    const units = staffUnits?.[t.id] || [];
+    const match = unit === UNIT_FILTER_NOT_DEFINED ? units.length === 0 : units.includes(unit);
+    const key = reportPersonKey(t.name);
+    if (match && key) keys.add(key);
+  }
+  return keys;
+}
+
+export type DynamicsSelection = {
+  mode: "departments" | "teachers";
+  periodMode: "modules" | "months";
+  tab: DynamicsTab;
+  /** Кафедра из верхнего фильтра; пусто: все кафедры (или поиск по всем кафедрам). */
+  department: string;
+  search: string;
+};
+/**
+ * Вкладка «Динамика» (ТЗ 10.12.2026): режим таблицы задаёт верхний фильтр «Кафедра».
+ * «Все кафедры» = «Кафедры», выбрана кафедра = «Учителя» этой кафедры, поиск по ФИО = «Учителя» всех кафедр.
+ */
+export function dynamicsSelection(params: URLSearchParams, departments: string[], modulesReady: boolean): DynamicsSelection {
+  const tabRaw = params.get("dynTab");
+  const tabIndex = tabRaw == null ? NaN : Number(tabRaw);
+  const raw = params.get("reportDepartment") || "";
+  const department = departments.includes(raw) ? raw : "";
+  const search = (params.get("reportSearch") || "").trim();
+  return {
+    mode: department || search ? "teachers" : "departments",
+    periodMode: modulesReady && params.get("dynPeriods") !== "months" ? "modules" : "months",
+    tab: Number.isInteger(tabIndex) && tabIndex >= 0 && tabIndex < SECTION_NAMES.length ? tabIndex : "total",
+    department,
+    search,
+  };
+}
+/** Короткие подписи вкладок блоков «Динамики» (в одну строку); полное название в подсказке и заголовке. */
+export const DYNAMICS_TAB_LABELS = [
+  "Организация", "Цели", "Методика", "Предмет", "Результат",
+  "Вовлечённость", "Воспитание", "Инструменты", "Коммуникация",
+] as const;
+/** Разделы аналитики в навигации; «Динамика» последней и только при доступе (canViewDynamics). */
+export function reportNavViews(canViewDynamics: boolean): [string, string][] {
+  return [
+    ["summary", "Сводка"],
+    ["teachers", "Результаты учителей"],
+    ["departments", "Кафедры"],
+    ["observers", "Наблюдатели"],
+    ["criteria", "Критерии урока"],
+    ...(canViewDynamics ? ([["dynamics", "Динамика"]] as [string, string][]) : []),
+  ];
+}
+/** Раздел из адреса: reportView=dynamics без доступа открывает «Сводку». */
+export function reportViewFor(raw: string | null, canViewDynamics: boolean): string {
+  const view = raw || "summary";
+  return view === "dynamics" && !canViewDynamics ? "summary" : view;
+}
+/** Щелчок по ячейке учителя: один урок открывает его карточку, несколько открывают список, пустая не нажимается. */
+export function dynamicsCellAction(cell: Pick<DynamicsCell, "lessonList">): { lesson: number } | { list: true } | null {
+  if (!cell.lessonList.length) return null;
+  return cell.lessonList.length === 1 ? { lesson: cell.lessonList[0].id } : { list: true };
 }
 
 /** Цвета «Динамики» (как в мониторинге тестирований). Пороги те же, что в levelIndex; индекс как в LEVELS. */

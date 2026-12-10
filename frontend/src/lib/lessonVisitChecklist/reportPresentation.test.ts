@@ -46,6 +46,14 @@ import {
   dynamicsMonths,
   dynamicsTable,
   dynamicsTrend,
+  dynamicsSelection,
+  dynamicsCellAction,
+  dynamicsTeacherRows,
+  dynamicsUnitKeys,
+  reportNavViews,
+  reportViewFor,
+  DYNAMICS_TAB_LABELS,
+  UNIT_FILTER_NOT_DEFINED,
   type DynamicsPeriod,
   lessonPdfData,
   observerSummaryText,
@@ -878,7 +886,7 @@ test("Динамика 9: в режиме «Учителя» все учител
   assert.deepEqual(rows.map((r) => r.name), ["Кафедра в целом", "Учитель А", "Учитель Б"]);
   assert.equal(rows[0].cells[1].percent, 80);
   assert.equal(rows[2].periodsWithLessons, 0);
-  assert.deepEqual(rows[1].cells[1].lessonList, [{ date: "2026-10-02", percent: 80 }]);
+  assert.deepEqual(rows[1].cells[1].lessonList, [{ id: 1, date: "2026-10-02", percent: 80 }]);
   const departments = dynTable(visits, { retiredKeys: new Set(["выбывший"]) });
   assert.equal(departments[1].cells[1].percent, 80);
   assert.equal(departments[1].cells[1].teachers, 1);
@@ -1097,4 +1105,126 @@ test("PDF: «Над чем стоит работать» = все пункты �
   assert.ok(improve.includes("2.1") && improve.includes("3.6"));
   assert.deepEqual(data.growth.map((g) => g.code).sort(), [...improve].sort());
   assert.equal(data.growth.find((g) => g.code === "3.6")!.text, "Предусматривать задания разного уровня сложности для разных групп учеников.");
+});
+
+/* ───── «Динамика» отдельной вкладкой (ТЗ 10.12.2026) ───── */
+
+test("Вкладка 1: «Динамика» последней только при доступе; reportView=dynamics без доступа открывает «Сводку»", () => {
+  assert.deepEqual(reportNavViews(true).map(([id]) => id), [
+    "summary", "teachers", "departments", "observers", "criteria", "dynamics",
+  ]);
+  assert.equal(reportNavViews(true).at(-1)![1], "Динамика");
+  assert.ok(!reportNavViews(false).some(([id]) => id === "dynamics"));
+  assert.equal(reportViewFor("dynamics", true), "dynamics");
+  assert.equal(reportViewFor("dynamics", false), "summary");
+  assert.equal(reportViewFor(null, true), "summary");
+  assert.equal(reportViewFor("teachers", false), "teachers");
+});
+
+test("Вкладка 2: на «Сводке» таблицы динамики больше нет", () => {
+  const source = readFileSync(new URL("../../components/VisitChecklistReportDashboard.tsx", import.meta.url), "utf8");
+  // Раздел рисуется только веткой вкладки «Динамика», в оглавлении «Сводки» его нет.
+  assert.equal(source.match(/<VisitDynamicsSection/g)?.length, 1);
+  assert.ok(!/\["dynamics", "Динамика", /.test(source));
+  assert.ok(/view === "dynamics" && !detail \? buildDynamicsView/.test(source));
+});
+
+const DEPTS = ["Кафедра 1", "Кафедра 2"];
+const sel = (query: string) => dynamicsSelection(new URLSearchParams(query), DEPTS, true);
+
+test("Вкладка 3: верхний фильтр «Кафедра» переключает режим таблицы и обратно", () => {
+  assert.equal(sel("").mode, "departments");
+  assert.deepEqual([sel("reportDepartment=Кафедра 2").mode, sel("reportDepartment=Кафедра 2").department], ["teachers", "Кафедра 2"]);
+  // Кафедры, которой нет в «Динамике», нет: таблица по кафедрам.
+  assert.equal(sel("reportDepartment=Нет такой").mode, "departments");
+  // Поиск по ФИО: учителя всех кафедр.
+  assert.deepEqual([sel("reportSearch=учит").mode, sel("reportSearch=учит").department], ["teachers", ""]);
+  // Вкладка блока и модули/месяцы остаются в адресе.
+  assert.equal(sel("dynTab=4&dynPeriods=months").tab, 4);
+  assert.equal(sel("dynTab=4&dynPeriods=months").periodMode, "months");
+  const visits = [
+    dynVisit(1, { teacher: "Учитель А", total: 80 }),
+    dynVisit(2, { teacher: "Учитель Б", department: "Кафедра 2", total: 60 }),
+  ];
+  const teachers = [
+    { key: "учитель а", name: "Учитель А", department: "Кафедра 1" },
+    { key: "учитель б", name: "Учитель Б", department: "Кафедра 2" },
+  ];
+  // Поиск по всем кафедрам: строка «Найденные учителя в целом» и найденные учителя разных кафедр.
+  const found = dynTable(visits, { mode: "teachers", department: "", departments: DEPTS, teachers, teacherKeys: new Set(["учитель а", "учитель б"]) });
+  assert.deepEqual(found.map((r) => r.name), ["Найденные учителя в целом", "Учитель А", "Учитель Б"]);
+  assert.equal(found[0].cells[1].percent, 70);
+  const one = dynTable(visits, { mode: "teachers", department: "", departments: DEPTS, teachers, teacherKeys: new Set(["учитель б"]) });
+  assert.deepEqual(one.map((r) => r.name), ["Найденные учителя в целом", "Учитель Б"]);
+});
+
+test("Вкладка 4: фильтр «Подразделение» меняет состав уроков в ячейках", () => {
+  const directory = {
+    teachers: [
+      { id: "t1", name: "Учитель А", departmentId: "d1" },
+      { id: "t2", name: "Учитель Б", departmentId: "d1" },
+      { id: "t3", name: "Учитель В", departmentId: "d1" },
+    ],
+  } as Parameters<typeof dynamicsUnitKeys>[0];
+  const units = { t1: ["Очное отделение"], t2: ["Центр Г"], t3: [] };
+  assert.equal(dynamicsUnitKeys(directory, units, ""), null);
+  assert.deepEqual([...dynamicsUnitKeys(directory, units, "Центр Г")!], ["учитель б"]);
+  assert.deepEqual([...dynamicsUnitKeys(directory, units, UNIT_FILTER_NOT_DEFINED)!], ["учитель в"]);
+  const visits = [
+    dynVisit(1, { teacher: "Учитель А", total: 90 }),
+    dynVisit(2, { teacher: "Учитель Б", total: 50 }),
+  ];
+  const all = dynTable(visits)[0];
+  assert.deepEqual([all.cells[1].percent, all.cells[1].lessons], [70, 2]);
+  const keys = dynamicsUnitKeys(directory, units, "Центр Г")!;
+  const only = dynamicsTable({
+    lessons: dynamicsLessons(visits).filter((l) => keys.has(l.teacherKey)),
+    periods: [SEPT, OCT, NOV, DEC], tab: "total", mode: "departments", departments: ["Кафедра 1"], teachers: [],
+  })[0];
+  assert.deepEqual([only.cells[1].percent, only.cells[1].lessons], [50, 1]);
+});
+
+test("Вкладка 6: ячейка с одним уроком открывает урок, с несколькими список, пустая не нажимается", () => {
+  const visits = [
+    dynVisit(11, { total: 80, date: "2026-09-10" }),
+    dynVisit(12, { total: 70, date: "2026-10-03" }),
+    dynVisit(13, { total: 60, date: "2026-10-20" }),
+  ];
+  const [, teacher] = dynTable(visits, {
+    mode: "teachers", department: "Кафедра 1", teachers: [{ key: "учитель а", name: "Учитель А", department: "Кафедра 1" }],
+  });
+  assert.deepEqual(dynamicsCellAction(teacher.cells[0]), { lesson: 11 });
+  assert.deepEqual(dynamicsCellAction(teacher.cells[1]), { list: true });
+  assert.deepEqual(teacher.cells[1].lessonList.map((l) => l.id), [12, 13]);
+  assert.equal(dynamicsCellAction(teacher.cells[2]), null);
+});
+
+test("Вкладка 7: «Динамика по модулям» в карточке учителя совпадает с таблицей «Динамики»", () => {
+  const items = (a: number, b: number) => [dynItem("1.1", a, 5), dynItem("6.1", b, 5)];
+  const visits = [
+    dynVisit(1, { teacher: "Учитель А", total: 72, date: "2026-09-10", items: items(5, 2) }),
+    dynVisit(2, { teacher: "Учитель А", total: 81, date: "2026-11-12", items: items(4, 5) }),
+    dynVisit(3, { teacher: "Учитель Б", total: 50, date: "2026-11-12" }),
+  ];
+  const teacher = { key: "учитель а", name: "Учитель А", department: "Кафедра 1" };
+  const card = dynamicsTeacherRows({ lessons: dynamicsLessons(visits), periods: [SEPT, OCT, NOV, DEC], teacher });
+  assert.equal(card.length, 10);
+  assert.deepEqual(card.map((r) => r.tab).slice(0, 3), ["total", 0, 1]);
+  for (const { tab, row } of card) {
+    const table = dynTable(visits, { tab, mode: "teachers", department: "Кафедра 1", teachers: [teacher] })[1];
+    assert.deepEqual(row.cells.map((c) => [c.percent, c.lessons, c.trend]), table.cells.map((c) => [c.percent, c.lessons, c.trend]));
+    assert.equal(row.change, table.change);
+  }
+  assert.deepEqual(card[0].row.cells.map((c) => c.percent), [72, null, 81, null]);
+  assert.equal(card[0].row.change, 9);
+  assert.equal(card[6].row.cells[0].percent, 40);
+  assert.equal(card[6].row.cells[2].trend, "up");
+});
+
+test("Вкладки блоков «Динамики»: короткие подписи, по одной на каждый блок", () => {
+  assert.deepEqual(DYNAMICS_TAB_LABELS.map((l, i) => `${i + 1}. ${l}`), [
+    "1. Организация", "2. Цели", "3. Методика", "4. Предмет", "5. Результат",
+    "6. Вовлечённость", "7. Воспитание", "8. Инструменты", "9. Коммуникация",
+  ]);
+  assert.equal(DYNAMICS_TAB_LABELS.length, 9);
 });

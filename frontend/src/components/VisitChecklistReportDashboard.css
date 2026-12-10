@@ -1264,10 +1264,12 @@ small.vcr-edited {
 .vcr-dyn-switch,
 .vcr-dyn-tabs {
   display: inline-flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
+  max-width: 100%;
   border: 1px solid #e1e4e8;
   border-radius: 12px;
-  overflow: hidden;
+  overflow-x: auto;
+  overflow-y: hidden;
   background: #fff;
 }
 .vcr-dyn-switch button,
@@ -1284,6 +1286,8 @@ small.vcr-edited {
 .vcr-dyn-tabs button {
   font-size: 0.8rem;
   padding: 9px 9px;
+  white-space: nowrap;
+  flex: 0 0 auto;
 }
 .vcr-dyn-switch button:last-child,
 .vcr-dyn-tabs button:last-child {
@@ -1382,6 +1386,33 @@ small.vcr-edited {
   font-weight: 600;
   opacity: 0.85;
   margin-top: 1px;
+}
+/* Ячейка учителя с уроками на вкладке «Динамика»: открывает урок или список уроков. */
+button.vcr-dyn-cell--link {
+  width: 100%;
+  font: inherit;
+  cursor: pointer;
+  transition: box-shadow 0.15s ease, transform 0.15s ease;
+}
+button.vcr-dyn-cell--link:hover,
+button.vcr-dyn-cell--link:focus-visible {
+  box-shadow: 0 2px 8px rgba(20, 40, 60, 0.18);
+  transform: translateY(-1px);
+  outline: none;
+}
+.vcr-dyn-dept {
+  display: block;
+  margin-top: 2px;
+  color: #7a828d;
+  font-size: 0.78rem;
+  font-weight: 400;
+}
+.vcr-dyn--card .vcr-dyn-cell {
+  min-width: 92px;
+  min-height: 48px;
+}
+.vcr-dyn--card .vcr-dyn-cell strong {
+  font-size: 1.05rem;
 }
 .vcr-dyn-cell--empty {
   border-style: dashed;

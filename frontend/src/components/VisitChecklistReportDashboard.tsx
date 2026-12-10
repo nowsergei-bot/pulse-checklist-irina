@@ -100,6 +100,13 @@ import {
   dynamicsModules,
   dynamicsMonths,
   dynamicsTable,
+  dynamicsTeacherRows,
+  dynamicsUnitKeys,
+  DYNAMICS_TAB_LABELS,
+  dynamicsSelection,
+  dynamicsCellAction,
+  reportNavViews,
+  reportViewFor,
   type DynamicsCell,
   type DynamicsPeriod,
   type DynamicsRow,
@@ -1669,23 +1676,6 @@ function ResponseEditHistory({
 
 
 /* ───── «Динамика посещений» (ТЗ 09.12.2026): видят только те, кому раздел открыл сервер ───── */
-type DynamicsSelection = {
-  mode: "departments" | "teachers";
-  periodMode: "modules" | "months";
-  tab: DynamicsTab;
-  department: string;
-};
-function dynamicsSelection(params: URLSearchParams, departments: string[], modulesReady: boolean): DynamicsSelection {
-  const tabRaw = params.get("dynTab");
-  const tabIndex = tabRaw == null ? NaN : Number(tabRaw);
-  const department = params.get("dynDept") || "";
-  return {
-    mode: params.get("dynMode") === "teachers" ? "teachers" : "departments",
-    periodMode: modulesReady && params.get("dynPeriods") !== "months" ? "modules" : "months",
-    tab: Number.isInteger(tabIndex) && tabIndex >= 0 && tabIndex < SECTION_NAMES.length ? tabIndex : "total",
-    department: departments.includes(department) ? department : departments[0] || "",
-  };
-}
 const lowerFirst = (text: string) => (text ? text[0].toLocaleLowerCase("ru") + text.slice(1) : text);
 function buildDynamicsView(args: {
   visits: ReportVisit[];
@@ -1693,6 +1683,7 @@ function buildDynamicsView(args: {
   directory: LessonVisitDirectory;
   checklist: LessonVisitChecklistConfig;
   params: URLSearchParams;
+  staffUnits?: Record<string, string[]>;
   now?: Date;
 }) {
   const now = args.now || new Date();
@@ -1701,13 +1692,16 @@ function buildDynamicsView(args: {
       .map((t) => reportPersonKey(t.name))
       .filter((k) => k && !args.directory.teachers.some((t) => reportPersonKey(t.name) === k)),
   );
-  const lessons = dynamicsLessons(args.visits);
+  // «Подразделение» действует на уроки: остаются уроки учителей выбранного подразделения.
+  const unitKeys = dynamicsUnitKeys(args.directory, args.staffUnits, args.params.get("reportUnit") || "");
+  const lessons = dynamicsLessons(args.visits).filter((l) => !unitKeys || unitKeys.has(l.teacherKey));
   const departments = [
     ...new Set([
       ...args.directory.departments
         .filter((d) => !COVERAGE_EXCLUDED_DEPARTMENT_IDS.includes(d.id))
         .map((d) => d.name)
-        .filter(Boolean),
+        .filter(Boolean)
+        .filter((name) => !unitKeys || args.teachers.some((t) => t.department === name && unitKeys.has(t.key))),
       ...lessons.filter((l) => !retiredKeys.has(l.teacherKey)).map((l) => l.department),
     ]),
   ].sort((a, b) => a.localeCompare(b, "ru"));
@@ -1715,6 +1709,18 @@ function buildDynamicsView(args: {
   const selection = dynamicsSelection(args.params, departments, modules.length > 0);
   const periods = selection.periodMode === "modules" ? modules : dynamicsMonths(now);
   const blockTitles = dynamicsBlockTitles(args.checklist.sections);
+  const needle = selection.search.toLocaleLowerCase("ru");
+  const teacherKeys = new Set(
+    args.teachers
+      .filter(
+        (t) =>
+          !retiredKeys.has(t.key) &&
+          (!unitKeys || unitKeys.has(t.key)) &&
+          (!selection.department || t.department === selection.department) &&
+          (!needle || t.name.toLocaleLowerCase("ru").includes(needle)),
+      )
+      .map((t) => t.key),
+  );
   const rows = dynamicsTable({
     lessons,
     periods,
@@ -1724,9 +1730,15 @@ function buildDynamicsView(args: {
     department: selection.department,
     teachers: args.teachers,
     retiredKeys,
+    teacherKeys,
   });
   const what = selection.tab === "total" ? "итог" : lowerFirst(blockTitles[selection.tab]);
-  const where = selection.mode === "departments" ? "все кафедры" : lowerFirst(selection.department);
+  const where =
+    selection.mode === "departments"
+      ? "все кафедры"
+      : selection.department
+        ? lowerFirst(selection.department)
+        : `поиск «${selection.search}»`;
   return {
     lessons,
     departments,
@@ -1736,6 +1748,8 @@ function buildDynamicsView(args: {
     rows,
     blockTitles,
     retiredKeys,
+    teacherKeys,
+    departmentByKey: new Map(args.teachers.map((t) => [t.key, t.department])),
     title: `Динамика посещений: ${what}, ${where}`,
   };
 }
@@ -1745,7 +1759,16 @@ const DYNAMICS_TREND_MARKS: Record<DynamicsTrend, { mark: string; text: string }
   down: { mark: "▼", text: "снижение от 4 п." },
   flat: { mark: "●", text: "без заметных изменений" },
 };
-function DynamicsCellView({ cell, kind }: { cell: DynamicsCell; kind: DynamicsRow["kind"] }) {
+function DynamicsCellView({
+  cell,
+  kind,
+  onOpen,
+}: {
+  cell: DynamicsCell;
+  kind: DynamicsRow["kind"];
+  /** Ячейка учителя с уроками: щелчок открывает урок или список уроков периода. */
+  onOpen?: () => void;
+}) {
   if (cell.percent == null)
     return (
       <div
@@ -1760,11 +1783,13 @@ function DynamicsCellView({ cell, kind }: { cell: DynamicsCell; kind: DynamicsRo
     kind === "teacher"
       ? cell.lessonList.map((l) => `${dateText(l.date).slice(0, 5)} · ${Math.round(l.percent)}%`).join("\n")
       : `${cell.teachers} ${pluralRu(cell.teachers, ["учитель", "учителя", "учителей"])} · ${lessonsRu(cell.lessons)}`;
+  const Tag = onOpen ? "button" : "div";
   return (
-    <div
-      className="vcr-dyn-cell"
+    <Tag
+      {...(onOpen ? { type: "button" as const, onClick: onOpen } : {})}
+      className={`vcr-dyn-cell${onOpen ? " vcr-dyn-cell--link" : ""}`}
       style={{ borderColor: c.border, backgroundColor: c.bg, color: c.ink }}
-      title={hint}
+      title={onOpen ? `${hint}\n${cell.lessons === 1 ? "Открыть урок" : "Открыть список уроков"}` : hint}
     >
       <strong>
         {Math.round(cell.percent)}%
@@ -1779,20 +1804,22 @@ function DynamicsCellView({ cell, kind }: { cell: DynamicsCell; kind: DynamicsRo
         )}
       </strong>
       <small>{lessonsRu(cell.lessons)}</small>
-    </div>
+    </Tag>
   );
 }
 function VisitDynamicsSection({
   view,
   update,
+  onOpenCell,
 }: {
   view: ReturnType<typeof buildDynamicsView>;
   update: (values: Record<string, string | null>) => void;
+  onOpenCell: (teacherKey: string, period: DynamicsPeriod, cell: DynamicsCell) => void;
 }) {
   const { selection, periods, rows, blockTitles, modules, departments } = view;
   const tabs: { id: DynamicsTab; short: string; full: string }[] = [
     { id: "total", short: "Итог", full: "Итог урока" },
-    ...SECTION_NAMES.map((short, index) => ({
+    ...DYNAMICS_TAB_LABELS.map((short, index) => ({
       id: index as DynamicsTab,
       short: `${index + 1}. ${short}`,
       full: `${index + 1}. ${blockTitles[index]}`,
@@ -1819,22 +1846,21 @@ function VisitDynamicsSection({
               key={id}
               type="button"
               aria-pressed={selection.mode === id}
-              onClick={() => update({ dynMode: id === "departments" ? null : id })}
+              onClick={() =>
+                // Переключатель связан с верхним фильтром «Кафедра»: «Кафедры» = все кафедры без поиска.
+                selection.mode === id
+                  ? undefined
+                  : update(
+                      id === "departments"
+                        ? { reportDepartment: null, reportSearch: null }
+                        : { reportDepartment: departments[0] || null },
+                    )
+              }
             >
               {name}
             </button>
           ))}
         </div>
-        {selection.mode === "teachers" && (
-          <label>
-            Кафедра{" "}
-            <select value={selection.department} onChange={(e) => update({ dynDept: e.target.value })}>
-              {departments.map((d) => (
-                <option key={d}>{d}</option>
-              ))}
-            </select>
-          </label>
-        )}
         <div className="vcr-dyn-switch" role="group" aria-label="Периоды">
           <button
             type="button"
@@ -1891,19 +1917,39 @@ function VisitDynamicsSection({
                         type="button"
                         className="vcr-link"
                         title="Показать учителей кафедры"
-                        onClick={() => update({ dynMode: "teachers", dynDept: row.name })}
+                        onClick={() => update({ reportDepartment: row.name, reportSearch: null })}
                       >
                         {row.name}
                       </button>
                     ) : row.kind === "teacher" ? (
-                      shortName(row.name)
+                      <>
+                        <button
+                          type="button"
+                          className="vcr-link"
+                          title="Открыть карточку учителя"
+                          onClick={() => update({ reportTeacher: row.key })}
+                        >
+                          {shortName(row.name)}
+                        </button>
+                        {!selection.department && (
+                          <small className="vcr-dyn-dept">{view.departmentByKey.get(row.key)}</small>
+                        )}
+                      </>
                     ) : (
                       row.name
                     )}
                   </th>
                   {row.cells.map((cell, i) => (
                     <td key={periods[i].id}>
-                      <DynamicsCellView cell={cell} kind={row.kind} />
+                      <DynamicsCellView
+                        cell={cell}
+                        kind={row.kind}
+                        onOpen={
+                          row.kind === "teacher" && cell.lessonList.length
+                            ? () => onOpenCell(row.key, periods[i], cell)
+                            : undefined
+                        }
+                      />
                     </td>
                   ))}
                   <td
@@ -1935,9 +1981,59 @@ function VisitDynamicsSection({
         <b>Как читать.</b> В ячейке средний итог уроков за период и число уроков. Урок, который посетили несколько
         наблюдателей, считается одним уроком. Значок сравнивает с предыдущим периодом: ▲ рост на 4 п. и больше,
         ▼ снижение на 4 п. и больше, ● без заметных изменений. «К старту»: последний период с уроками минус первый.
-        Наведите на ячейку учителя, чтобы увидеть даты и итоги уроков. Щелчок по названию кафедры открывает её
-        учителей. Самоанализы и онлайн-уроки не учитываются.
+        Наведите на ячейку учителя, чтобы увидеть даты и итоги уроков, щелчок по ячейке открывает урок или список
+        уроков периода. Щелчок по названию кафедры открывает её учителей, по ФИО учителя открывает его карточку.
+        Самоанализы и онлайн-уроки не учитываются.
       </p>
+    </section>
+  );
+}
+
+/** «Динамика по модулям» в карточке учителя: «Итог» и 9 блоков, ячейки как в таблице «Динамики». */
+function TeacherDynamicsBlock({
+  periods,
+  byModules,
+  rows,
+}: {
+  periods: DynamicsPeriod[];
+  byModules: boolean;
+  rows: { tab: DynamicsTab; row: DynamicsRow }[];
+}) {
+  return (
+    <section className="vcr-panel vcr-dyn vcr-dyn--card" id="vcr-teacher-dynamics">
+      <h3>{byModules ? "Динамика по модулям" : "Динамика по месяцам"}</h3>
+      <div className="vcr-dyn-scroll">
+        <table className="vcr-dyn-table">
+          <thead>
+            <tr>
+              <th scope="col">Блок</th>
+              {periods.map((p) => (
+                <th key={p.id} scope="col">
+                  {periodLabel(p)}
+                </th>
+              ))}
+              <th scope="col">К старту</th>
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map(({ tab, row }) => (
+              <tr key={String(tab)} className={tab === "total" ? "vcr-dyn-total" : undefined}>
+                <th scope="row">{tab === "total" ? "Итог" : `${tab + 1}. ${SECTION_NAMES[tab]}`}</th>
+                {row.cells.map((cell, i) => (
+                  <td key={periods[i].id}>
+                    <DynamicsCellView cell={cell} kind="teacher" />
+                  </td>
+                ))}
+                <td
+                  className={`vcr-dyn-change vcr-dyn-change--${row.periodsWithLessons === 1 ? "single" : dynamicsChangeTone(row)}`}
+                >
+                  {dynamicsChangeText(row)}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
     </section>
   );
 }
@@ -2024,7 +2120,8 @@ export default function VisitChecklistReportDashboard({
     () => withSelfAnalysisLinks(baseReport, links),
     [baseReport, links],
   );
-  const view = params.get("reportView") || "summary",
+  // «Динамика» без доступа открывает «Сводку».
+  const view = reportViewFor(params.get("reportView"), canViewDynamics),
     teacher = params.get("reportTeacher"),
     lessonId = params.get("reportLesson");
   const period = params.get("reportPeriod") || "week",
@@ -2084,15 +2181,17 @@ export default function VisitChecklistReportDashboard({
       .toLocaleLowerCase("ru")
       .includes(search.toLocaleLowerCase("ru"));
   const resultGroup = params.get("reportGroup") || "all";
+  // Карточки, открытые с вкладки «Динамика»: скрытые там «Период», «Формат» и «Тип итога» не действуют.
+  const fromDynamics = view === "dynamics";
   const scoped = selectReportRows(report.visits, {
     department,
     teacher,
     search,
-    group: resultGroup,
-    format: visitFormat,
+    group: fromDynamics ? "all" : resultGroup,
+    format: fromDynamics ? "" : visitFormat,
   });
   const periodRows =
-    period === "all"
+    period === "all" || fromDynamics
       ? scoped
       : scoped.filter((v) => v.date >= from && v.date <= to);
   const selectedLesson = report.visits.find((v) => String(v.id) === lessonId);
@@ -2301,17 +2400,53 @@ export default function VisitChecklistReportDashboard({
     rows: rows.filter((v) => !v.self && v.visitor === name),
   }));
   const detail = Boolean(teacher || lessonId);
-  // «Динамика»: своя ось времени и свои кафедры, фильтры периода, формата и поиска страницы на неё не действуют.
+  // «Динамика»: своя ось времени; «Кафедра», «Подразделение» и «Поиск по ФИО» действуют, период и формат нет.
   const dynamicsArgs = () => ({
     visits: report.visits,
     teachers: report.teachers,
     directory,
     checklist,
     params: currentParams.current,
+    staffUnits,
     now,
   });
   const dynamicsView =
-    canViewDynamics && !detail && view === "summary" ? buildDynamicsView(dynamicsArgs()) : null;
+    canViewDynamics && view === "dynamics" && !detail ? buildDynamicsView(dynamicsArgs()) : null;
+  // Щелчок по ячейке учителя с несколькими уроками: список «Уроки» этого учителя за даты периода.
+  const dynTeacher = params.get("dynTeacher") || "",
+    dynCell = params.get("dynCell") || "";
+  const dynamicsList = (() => {
+    if (!dynamicsView || !dynTeacher || !dynCell) return null;
+    const index = dynamicsView.periods.findIndex((p) => p.id === dynCell);
+    const row = dynamicsView.rows.find((r) => r.kind === "teacher" && r.key === dynTeacher);
+    if (index < 0 || !row) return null;
+    const ids = new Set(row.cells[index].lessonList.map((l) => l.id));
+    return {
+      title: `Уроки: ${shortName(row.name)}, ${dynamicsView.periods[index].label}`,
+      lessons: lessonObservations(report.visits)
+        .filter((v) => ids.has(v.id))
+        .sort((a, b) => a.date.localeCompare(b.date)),
+    };
+  })();
+  const subScreen = detail || Boolean(dynamicsList);
+  const openDynamicsCell = (teacherKey: string, p: DynamicsPeriod, cell: DynamicsCell) => {
+    const action = dynamicsCellAction(cell);
+    if (action && "lesson" in action) update({ reportLesson: String(action.lesson), reportTeacher: null });
+    else if (action) update({ dynTeacher: teacherKey, dynCell: p.id });
+  };
+  // «Динамика по модулям» в карточке учителя: та же dynamicsTable по одному учителю, без фильтров страницы.
+  const teacherDynamics = (() => {
+    if (!canViewDynamics || !teacher || lessonId) return null;
+    const person = report.teachers.find((t) => t.key === teacher);
+    if (!person) return null;
+    const modules = dynamicsModules(now || new Date());
+    const periods = modules.length ? modules : dynamicsMonths(now || new Date());
+    return {
+      periods,
+      byModules: modules.length > 0,
+      rows: dynamicsTeacherRows({ lessons: dynamicsLessons(report.visits), periods, teacher: person }),
+    };
+  })();
   const needsSupport = lessons.some(
     (v) => scorePercent(v) != null && scorePercent(v)! < 70,
   );
@@ -2362,6 +2497,8 @@ export default function VisitChecklistReportDashboard({
   }
   const heading = selectedLesson
     ? lessonText(selectedLesson)
+    : dynamicsList
+      ? dynamicsList.title
     : teacher
       ? teachers.find((t) => t.key === teacher)?.name || "Карточка учителя"
       : view === "lessons" && criterionCode
@@ -2380,6 +2517,7 @@ export default function VisitChecklistReportDashboard({
             not_visited: "Не посещены за период",
             self_analyses: "Самоанализы",
             lessons: "Уроки",
+            dynamics: "Динамика",
           } as Record<string, string>
         )[view] || "Сводка";
   const lessonLink = (v: ReportVisit) => (
@@ -2771,7 +2909,7 @@ export default function VisitChecklistReportDashboard({
     paged(shownResultRows).some((row) => row.groupKey === group.key),
   )?.key;
   const pagination =
-    !detail && view !== "summary" ? (
+    !detail && view !== "summary" && view !== "dynamics" ? (
       <div className="vcr-pagination">
         <button
           disabled={currentPage <= 1}
@@ -2979,11 +3117,8 @@ export default function VisitChecklistReportDashboard({
           }),
         );
         const byBlock: Record<string, unknown>[] = [];
-        const teacherList = report.teachers.filter(
-          (t) =>
-            !dyn.retiredKeys.has(t.key) &&
-            (dyn.selection.mode === "departments" || t.department === dyn.selection.department),
-        );
+        // Учителя как на экране: с учётом «Кафедры», «Подразделения» и «Поиска по ФИО».
+        const teacherList = report.teachers.filter((t) => dyn.teacherKeys.has(t.key));
         const lessonsOf = new Map<string, typeof dyn.lessons>();
         for (const l of dyn.lessons) lessonsOf.set(l.teacherKey, [...(lessonsOf.get(l.teacherKey) || []), l]);
         for (const t of [...teacherList].sort(
@@ -3037,7 +3172,7 @@ export default function VisitChecklistReportDashboard({
   );
   return (
     <div className="vcr-dashboard">
-      <header className={`vcr-header${detail ? "" : " vcr-header--compact"}`}>
+      <header className={`vcr-header${subScreen ? "" : " vcr-header--compact"}`}>
         <div className="vcr-header__title">
           <h2>{heading}</h2>
           {detail && needsSupport && (
@@ -3051,7 +3186,7 @@ export default function VisitChecklistReportDashboard({
             </span>
           )}
         </div>
-        {detail && (
+        {subScreen && (
           <div className="vcr-header__actions">
             {pdfLesson && reportPdfAllowed(pdfLesson.department) && (
               <button
@@ -3077,7 +3212,10 @@ export default function VisitChecklistReportDashboard({
             <button
               type="button"
               className="vcr-action"
-              onClick={() => update({ reportTeacher: null, reportLesson: null })}
+              onClick={() =>
+                // Возврат на ту же вкладку в том же состоянии: параметры таблицы «Динамики» не сбрасываются.
+                update(detail ? { reportTeacher: null, reportLesson: null } : { dynTeacher: null, dynCell: null })
+              }
             >
               ← К списку
             </button>
@@ -3127,22 +3265,22 @@ export default function VisitChecklistReportDashboard({
       )}
       {exportError && <p role="alert">{exportError}</p>}
       {linkError && <p role="alert">{linkError}</p>}
-      {!detail && (
+      {!subScreen && (
         <>
           <div className="vcr-navbar">
             <nav className="vcr-navigation" aria-label="Разделы аналитики">
-              {Object.entries({
-                summary: "Сводка",
-                teachers: "Результаты учителей",
-                departments: "Кафедры",
-                observers: "Наблюдатели",
-                criteria: "Критерии урока",
-              }).map(([id, name]) => (
+              {reportNavViews(canViewDynamics).map(([id, name]) => (
                 <button
                   key={id}
                   aria-current={view === id ? "page" : undefined}
                   onClick={() =>
-                    update({ reportView: id, reportLevel: null, reportCriterion: null })
+                    update({
+                      reportView: id,
+                      reportLevel: null,
+                      reportCriterion: null,
+                      dynTeacher: null,
+                      dynCell: null,
+                    })
                   }
                 >
                   {name}
@@ -3152,6 +3290,7 @@ export default function VisitChecklistReportDashboard({
             {excelButton}
           </div>
           <div className="vcr-filters">
+            {!dynamicsView && (
             <label>
               Период{" "}
               <select
@@ -3165,7 +3304,8 @@ export default function VisitChecklistReportDashboard({
                 <option value="custom">Выбрать даты</option>
               </select>
             </label>
-            {period === "custom" && (
+            )}
+            {!dynamicsView && period === "custom" && (
               <>
                 <label>
                   С{" "}
@@ -3186,11 +3326,11 @@ export default function VisitChecklistReportDashboard({
             <label>
               Кафедра{" "}
               <select
-                value={department}
+                value={dynamicsView ? dynamicsView.selection.department : department}
                 onChange={(e) => update({ reportDepartment: e.target.value })}
               >
                 <option value="">Все кафедры</option>
-                {departments.map((d) => (
+                {(dynamicsView ? dynamicsView.departments : departments).map((d) => (
                   <option key={d}>{d}</option>
                 ))}
               </select>
@@ -3212,6 +3352,7 @@ export default function VisitChecklistReportDashboard({
                 </select>
               </label>
             )}
+            {!dynamicsView && (
             <label>
               Формат{" "}
               <select
@@ -3223,6 +3364,8 @@ export default function VisitChecklistReportDashboard({
                 <option value="online">Онлайн</option>
               </select>
             </label>
+            )}
+            {!dynamicsView && (
             <label>
               Тип итога{" "}
               <select
@@ -3235,6 +3378,7 @@ export default function VisitChecklistReportDashboard({
                 <option value="preliminary">Предварительные</option>
               </select>
             </label>
+            )}
             <label>
               Поиск по ФИО{" "}
               <input
@@ -3267,9 +3411,6 @@ export default function VisitChecklistReportDashboard({
                   new Set(flags.map((f) => f.lesson.id)).size,
                 ],
                 ["unlinked", "Самоанализы без урока", unlinked.length],
-                ...(dynamicsView
-                  ? [["dynamics", "Динамика", dynamicsView.lessons.length] as [string, string, number]]
-                  : []),
               ] as [string, string, number | null][]
             ).map(([id, name, count]) => (
               <a key={id} href={`#vcr-${id}`}>
@@ -3528,12 +3669,16 @@ export default function VisitChecklistReportDashboard({
               onToggle={() => toggleList("unlinked")}
             />
           </section>
-          {dynamicsView && <VisitDynamicsSection view={dynamicsView} update={update} />}
         </>
+      ) : dynamicsList ? (
+        renderLessons(dynamicsList.lessons, "", false)
+      ) : dynamicsView ? (
+        <VisitDynamicsSection view={dynamicsView} update={update} onOpenCell={openDynamicsCell} />
       ) : detail ? (
         <>
           {/* В карточке учителя самоанализов нет: они остаются в карточке урока, на основной странице и в Excel. */}
           {renderLessons(lessons, "", Boolean(selectedLesson))}
+          {teacherDynamics && <TeacherDynamicsBlock {...teacherDynamics} />}
           {flags.length > 0 && (
             <section className="vcr-panel">
               <h3>Расхождения в оценках</h3>
