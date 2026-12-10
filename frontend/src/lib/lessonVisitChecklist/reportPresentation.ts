@@ -13,6 +13,7 @@ import {
   pairedSelf,
   reportPersonKey,
   REPORT_START,
+  RUBRIC_ONLINE_VERSION,
   SECTION_NAMES,
   type DirectItem,
   type ReportVisit,
@@ -1847,4 +1848,543 @@ export function dynamicsBlockTitles(sections: { id?: string; title?: string }[] 
     const title = (sections || []).find((s) => s.id === `sec_${index}`)?.title?.trim();
     return title ? title.replace(/^\d+[.)]\s*/, "") : short;
   });
+}
+
+/* ───────────── PDF «Отчёт по уроку» и «Сводка по педагогу» (ТЗ 10.12.2026) ───────────── */
+
+/** Блоки отчётов: 10 блоков, в каждом пункты с баллами (коды как в расчёте; ДЗ считается под кодом 3.8). */
+export const REPORT_BLOCKS: { n: number; title: string; codes: string[] }[] = [
+  // Названия полностью, как блоки в форме чек-листа 4.1.
+  { n: 1, title: "Организационный блок", codes: ["1.1"] },
+  { n: 2, title: "Целеполагание", codes: ["2.1", "2.2", "2.3"] },
+  {
+    n: 3,
+    title: "Методическая и психолого-педагогическая грамотность",
+    codes: ["3.1", "3.2", "3.3", "3.5", "3.6"],
+  },
+  { n: 4, title: "Корректность и глубина понимания предметного содержания", codes: ["4.1", "4.2"] },
+  { n: 5, title: "Результативность", codes: ["5.1", "5.2", "5.3"] },
+  { n: 6, title: "Мотивация и вовлечённость", codes: ["6.2"] },
+  { n: 7, title: "Воспитательный потенциал урока", codes: ["7.1"] },
+  { n: 8, title: "Инструменты", codes: ["8.2"] },
+  { n: 9, title: "Коммуникативная культура", codes: ["9.1", "9.3"] },
+  { n: 10, title: "Домашнее задание", codes: ["3.8"] },
+];
+/** Номер пункта в отчёте: домашнее задание везде 10.1 (в формах до 09.11 это был 3.8). */
+export function reportItemCode(code: string): string {
+  return code === "3.8" ? "10.1" : code;
+}
+
+/**
+ * Справочник формулировок для отчётов (единственное место): короткое название пункта,
+ * формулировка для «Сильных сторон» и для «Над чем стоит работать». Черновик, тексты правит Ира.
+ * Ключ: код пункта в расчёте (домашнее задание: 3.8, в отчёте 10.1).
+ */
+export const REPORT_PHRASES: Record<string, { short: string; strength: string; growth: string }> = {
+  "1.1": {
+    short: "готовность к уроку",
+    strength: "Урок полностью подготовлен: доска, материалы и оборудование готовы к началу.",
+    growth: "Готовить доску, раздаточные материалы и оборудование до начала урока.",
+  },
+  "2.1": {
+    short: "постановка целей",
+    strength: "Цели урока формулируются вместе с учениками или самими учениками.",
+    growth: "Вовлекать учеников в формулировку целей урока.",
+  },
+  "2.2": {
+    short: "цели и тема урока",
+    strength: "Цели урока точно соответствуют теме.",
+    growth: "Сверять цели урока с его темой.",
+  },
+  "2.3": {
+    short: "понятность целей",
+    strength: "Ученики понимают, чего должны достичь на уроке.",
+    growth: "Проверять, что цели понятны ученикам, и возвращаться к ним по ходу урока.",
+  },
+  "3.1": {
+    short: "содержание и цели",
+    strength: "Содержание урока соответствует целям и программе.",
+    growth: "Подбирать учебный материал под цели урока и программу.",
+  },
+  "3.2": {
+    short: "структура урока",
+    strength: "Чёткая структура урока, этапы логично связаны.",
+    growth: "Выстраивать урок по этапам с понятными переходами между ними.",
+  },
+  "3.3": {
+    short: "темп урока",
+    strength: "Темп урока соответствует возрасту и возможностям класса.",
+    growth: "Подбирать темп под возраст и уровень класса, оставлять время на закрепление.",
+  },
+  "3.5": {
+    short: "межпредметные связи",
+    strength: "Межпредметные связи раскрыты и используются в заданиях.",
+    growth: "Включать межпредметные связи в задания урока.",
+  },
+  "3.6": {
+    short: "дифференциация заданий",
+    strength: "Задания дифференцированы по уровню подготовки учеников.",
+    growth: "Готовить задания разного уровня сложности для разных групп учеников.",
+  },
+  "3.8": {
+    short: "домашнее задание",
+    strength: "Домашнее задание дано на уроке в достаточном объёме, с инструкцией и связью с целями.",
+    growth: "Давать домашнее задание на уроке, с инструкцией и связью с целями урока.",
+  },
+  "4.1": {
+    short: "доступность материала",
+    strength: "Учебный материал доступен и понятен ученикам.",
+    growth: "Адаптировать сложность материала к уровню класса.",
+  },
+  "4.2": {
+    short: "владение предметом",
+    strength: "Глубокое владение предметным содержанием.",
+    growth: "Устранять предметные неточности, глубже прорабатывать содержание урока.",
+  },
+  "5.1": {
+    short: "обратная связь",
+    strength: "Конкретная развивающая обратная связь ученикам.",
+    growth: "Давать ученикам конкретную развивающую обратную связь на разных этапах урока.",
+  },
+  "5.2": {
+    short: "рефлексия",
+    strength: "Содержательная рефлексия: ученики соотносят результат с целью урока.",
+    growth: "Планировать рефлексию, в которой ученики соотносят результат с целью урока.",
+  },
+  "5.3": {
+    short: "контроль усвоения",
+    strength: "Контроль усвоения на нескольких этапах урока, результаты обсуждаются с учениками.",
+    growth: "Проверять усвоение на нескольких этапах урока и обсуждать результаты с учениками.",
+  },
+  "6.2": {
+    short: "вовлечённость класса",
+    strength: "Весь класс активно вовлечён в работу на уроке.",
+    growth: "Вовлекать в работу весь класс, а не только сильных учеников.",
+  },
+  "7.1": {
+    short: "воспитательный потенциал",
+    strength: "Содержание урока работает на воспитательные задачи.",
+    growth: "Использовать воспитательный потенциал содержания урока.",
+  },
+  "8.2": {
+    short: "наглядные материалы",
+    strength: "Качественные и уместные наглядные материалы.",
+    growth: "Подбирать наглядные материалы под задачи урока.",
+  },
+  "9.1": {
+    short: "педагогическое общение",
+    strength: "Уважительное, доброжелательное общение, учитель слушает учеников.",
+    growth: "Сокращать монолог учителя, чаще давать ученикам высказываться.",
+  },
+  "9.3": {
+    short: "психологический климат",
+    strength: "Комфортная, доброжелательная атмосфера урока.",
+    growth: "Создавать на уроке атмосферу психологической безопасности.",
+  },
+};
+/** Короткое название пункта: из справочника формулировок, иначе из SHORT_TITLES. */
+export function reportItemTitle(code: string): string {
+  return REPORT_PHRASES[code]?.short || (SHORT_TITLES[code] || code).toLocaleLowerCase("ru");
+}
+
+/** Пояснение под «Слабыми сторонами»: почему 5.3 не выносится. */
+export const REPORT_WEAK_NOTE =
+  "Пункт 5.3 «Формы контроля» в слабые стороны не выносится: при отметке форм контроля Пульс ставит базовый балл 3 из 9.";
+/** «1. Организационный блок»: номер блока с точкой и полное название. */
+export const reportBlockName = (b: { n: number; title: string }) => `${b.n}. ${b.title}`;
+/** Пункты отчётов без формулировки в справочнике (для «Сильных сторон» выводится только название). */
+export function reportPhrasesMissing(): { code: string; strength: boolean; growth: boolean }[] {
+  return REPORT_BLOCKS.flatMap((b) => b.codes)
+    .map((code) => ({
+      code: reportItemCode(code),
+      strength: !REPORT_PHRASES[code]?.strength?.trim(),
+      growth: !REPORT_PHRASES[code]?.growth?.trim(),
+    }))
+    .filter((m) => m.strength || m.growth);
+}
+
+/** Наблюдатель отметил «отсутствует / отсутствуют» (3.5, 5.2; в онлайн-форме тоже). */
+const markedAbsent = (item: DirectItem | undefined) =>
+  Boolean(item && !item.na && /отсутств/i.test(item.answer));
+/**
+ * Пункт можно выносить в «слабые стороны» и «нужно усилить»: 5.3 очной формы не выносится никогда
+ * (базовые 3 из 9 при отметке форм контроля), 3.5 и 5.2 только если хотя бы один наблюдатель отметил «отсутствует».
+ */
+export function reportWeakAllowed(code: string, observations: ReportVisit[]): boolean {
+  const items = observations.map((v) => v.score.items.find((i) => i.code === code));
+  if (code === "5.3") return items.some((i) => i && !i.na && i.version === RUBRIC_ONLINE_VERSION);
+  if (code === "3.5" || code === "5.2") return items.some(markedAbsent);
+  return true;
+}
+
+/** Тон ячейки процента и уровня в PDF: от 85 «bold», 70-84 «plain», 50-69 «mid», ниже 50 «strong». */
+export type ReportTone = "bold" | "plain" | "mid" | "strong";
+export function reportPercentTone(percent: number | null): ReportTone {
+  if (percent == null) return "plain";
+  return percent >= 85 ? "bold" : percent >= 70 ? "plain" : percent >= 50 ? "mid" : "strong";
+}
+/** Тон уровня (индекс LEVELS): «высокий» и выше без выделения, «средний» светлая рамка, ниже тёмная. */
+export function reportLevelTone(level: number): ReportTone {
+  return level < 0 ? "plain" : level >= 4 ? "bold" : level === 3 ? "plain" : level === 2 ? "mid" : "strong";
+}
+export const levelLower = (i: number) => (i >= 0 ? LEVELS[i].toLocaleLowerCase("ru") : "нет оценки");
+
+/** Сумма блока в одном чек-листе или уроке: null, если хотя бы один учитываемый пункт без балла. */
+function blockSum(visit: ReportVisit, codes: string[]): { value: number | null; max: number } {
+  let value = 0,
+    max = 0,
+    missing = false;
+  for (const code of codes) {
+    const item = visit.score.items.find((i) => i.code === code);
+    if (!item || item.na) continue;
+    max += item.max;
+    if (item.value == null) missing = true;
+    else value += item.value;
+  }
+  return { value: missing || !max ? null : value, max };
+}
+const pct = (value: number | null, max: number) => (value == null || !max ? null : (value / max) * 100);
+
+export type LessonPdfBlock = {
+  n: number;
+  title: string;
+  /** Баллы блока у каждого наблюдателя (в порядке observers). */
+  values: (number | null)[];
+  mean: number | null;
+  max: number;
+  percent: number | null;
+};
+export type LessonPdfWeak = {
+  code: string;
+  title: string;
+  answers: { name: string; answer: string }[];
+  value: number;
+  max: number;
+  percent: number;
+};
+export type LessonPdfReview = {
+  name: string;
+  scoreLevel: number;
+  observerLevel: number;
+  text: string;
+  practice: string;
+};
+export type LessonPdfData = {
+  teacher: string;
+  department: string;
+  date: string;
+  className: string;
+  subject: string;
+  online: boolean;
+  /** Полные ФИО наблюдателей в порядке колонок. */
+  observers: string[];
+  total: number | null;
+  max: number;
+  percent: number | null;
+  preliminary: boolean;
+  scoreLevel: number;
+  observerLevels: number[];
+  /** Самая низкая оценка наблюдателя (индекс LEVELS) или -1. */
+  observerLowest: number;
+  limit: string[];
+  blocks: LessonPdfBlock[];
+  totalRow: { values: (number | null)[]; mean: number | null; max: number; percent: number | null };
+  strengths: { code: string; title: string }[];
+  weak: LessonPdfWeak[];
+  reviews: LessonPdfReview[];
+};
+
+/** Данные «Отчёта по уроку». lesson: строка из lessonObservations (урок = учитель + дата + класс). */
+export function lessonPdfData(lesson: ReportVisit): LessonPdfData {
+  const observations = lesson.observations?.length ? lesson.observations : [lesson];
+  const blocks = REPORT_BLOCKS.map((b): LessonPdfBlock => {
+    const max = blockSum(lesson, b.codes).max;
+    const values = observations.map((v) => blockSum(v, b.codes).value);
+    const known = values.filter((v): v is number => v != null);
+    const m = known.length === values.length ? mean(known) : null;
+    return { n: b.n, title: b.title, values, mean: m, max, percent: pct(m, max) };
+  });
+  const preliminaryValue = preliminaryPercent(lesson);
+  const percent = scorePercent(lesson);
+  const total = lesson.score.total;
+  const observerLevels = observations.map((v) => observerRatingIndex(v.rating));
+  const rated = observerLevels.filter((i) => i >= 0);
+  const items = lesson.score.items.filter((i) => !i.na);
+  const strengths = items
+    .filter((item) =>
+      observations.every((v) => {
+        const own = v.score.items.find((i) => i.code === item.code);
+        return own && !own.na && own.value != null && own.value === own.max;
+      }),
+    )
+    .map((i) => ({ code: reportItemCode(i.code), title: reportItemTitle(i.code) }));
+  const weak = items
+    .filter((i) => i.value != null && i.value / i.max < 0.7 && reportWeakAllowed(i.code, observations))
+    .map(
+      (i): LessonPdfWeak => ({
+        code: reportItemCode(i.code),
+        title: reportItemTitle(i.code),
+        answers: observations.map((v) => ({
+          name: shortName(v.visitor),
+          answer: v.score.items.find((x) => x.code === i.code)?.answer || "нет ответа",
+        })),
+        value: i.value!,
+        max: i.max,
+        percent: (i.value! / i.max) * 100,
+      }),
+    )
+    .sort((a, b) => a.percent - b.percent || a.code.localeCompare(b.code, "ru", { numeric: true }));
+  return {
+    teacher: lesson.teacher,
+    department: lesson.department,
+    date: lesson.date,
+    className: lesson.className,
+    subject: lesson.subject,
+    online: Boolean(lesson.online),
+    observers: observations.map((v) => v.visitor || "Наблюдатель не указан"),
+    total: total ?? (preliminaryValue == null ? null : (preliminaryValue * lesson.score.max) / 100),
+    max: lesson.score.max,
+    percent: percent ?? preliminaryValue,
+    preliminary: total == null,
+    scoreLevel: effectiveLevelIndex(lesson),
+    observerLevels,
+    observerLowest: rated.length ? Math.min(...rated) : -1,
+    limit: levelLimitCodes(lesson),
+    blocks,
+    totalRow: {
+      values: observations.map((v) => v.score.total),
+      mean: total,
+      max: lesson.score.max,
+      percent,
+    },
+    strengths,
+    weak,
+    reviews: observations.map((v) => ({
+      name: v.visitor || "Наблюдатель не указан",
+      scoreLevel: effectiveLevelIndex(v),
+      observerLevel: observerRatingIndex(v.rating),
+      text: v.feedback,
+      // «Что я возьму с собой» есть только в формах до 09.11; в 4.1 поле совпадает с «Общими выводами».
+      practice: v.practice && v.practice !== v.feedback ? v.practice : "",
+    })),
+  };
+}
+
+/** «наблюдатель: средний (высокий, средний)»: самая низкая оценка, если оценки разные, в скобках все. */
+export function observerSummaryText(levels: number[]): string {
+  const rated = levels.filter((i) => i >= 0);
+  if (!rated.length) return "наблюдатель: нет оценки";
+  const lowest = Math.min(...rated);
+  const different = new Set(rated).size > 1;
+  return `наблюдатель: ${levelLower(lowest)}${different ? ` (${rated.map(levelLower).join(", ")})` : ""}`;
+}
+
+/**
+ * Кнопки PDF: сервер разрешил (access.allowed), руководителю кафедры только по своим кафедрам.
+ * access.departments: id кафедр справочника или null (все кафедры); сравнение по названию кафедры урока или учителя.
+ */
+export function reportPdfAllowedFor(
+  access: { allowed: boolean; departments: string[] | null } | undefined,
+  directory: Pick<LessonVisitDirectory, "departments">,
+  departmentName: string,
+): boolean {
+  if (!access?.allowed) return false;
+  if (access.departments == null) return true;
+  return access.departments.some(
+    (id) => (directory.departments.find((d) => d.id === id)?.name || "") === departmentName && departmentName !== "",
+  );
+}
+
+/** Модуль, в который попадает дата (по умолчанию для сводки по педагогу: текущий). */
+export function reportModuleFor(date: string, modules = VISIT_DYNAMICS_MODULES) {
+  return modules.find((m) => m.from <= date && date <= m.to) || null;
+}
+
+export type TeacherPdfLesson = {
+  lesson: ReportVisit;
+  date: string;
+  className: string;
+  subject: string;
+  total: number | null;
+  max: number;
+  percent: number | null;
+  preliminary: boolean;
+  scoreLevel: number;
+  observerLevels: number[];
+  /** Меньший из уровня по баллам (с ограничителем) и самой низкой оценки наблюдателя. */
+  lessonLevel: number;
+};
+export type ReportBlockGrade = "сильная сторона" | "норма" | "зона роста" | "";
+export type TeacherPdfBlock = {
+  n: number;
+  title: string;
+  /** Баллы блока на каждом уроке (в порядке lessons). */
+  values: (number | null)[];
+  mean: number | null;
+  /** Максимум блока, если на всех уроках одинаковый; иначе текст «14-20». */
+  maxText: string;
+  percent: number | null;
+  grade: ReportBlockGrade;
+};
+export type TeacherPdfItem = { code: string; title: string; value: number; max: number; percent: number; text: string };
+export type TeacherPdfData = {
+  teacher: string;
+  department: string;
+  subjects: string[];
+  from: string;
+  to: string;
+  periodLabel: string;
+  lessonCount: number;
+  observationCount: number;
+  percent: number | null;
+  scoreLevel: number;
+  observerLowest: { level: number; date: string } | null;
+  lessons: TeacherPdfLesson[];
+  blocks: TeacherPdfBlock[];
+  /** Все 10 блоков: «Хорошо» только у блока «сильная сторона» (пункты с полным баллом на всех уроках). */
+  good: { n: number; title: string; items: { code: string; title: string }[] }[];
+  improve: { n: number; title: string; items: TeacherPdfItem[] }[];
+  strengths: TeacherPdfItem[];
+  growth: TeacherPdfItem[];
+};
+export function reportBlockGrade(percent: number | null): ReportBlockGrade {
+  return percent == null ? "" : percent >= 85 ? "сильная сторона" : percent >= 70 ? "норма" : "зона роста";
+}
+
+/**
+ * Данные «Сводки по педагогу» за период: уроки учителя (без самоанализов) с from по to включительно.
+ * Средний итог: уроки поровну, каждый со своим доступным максимумом (как «Результаты учителей»).
+ */
+export function teacherPdfData(
+  visits: ReportVisit[],
+  teacherKey: string,
+  period: { from: string; to: string; label: string },
+): TeacherPdfData {
+  const own = visits.filter(
+    (v) => v.teacherKey === teacherKey && !v.self && v.date >= period.from && v.date <= period.to,
+  );
+  const lessonRows = lessonObservations(own).sort(
+    (a, b) => a.date.localeCompare(b.date) || a.className.localeCompare(b.className, "ru"),
+  );
+  const lessons = lessonRows.map((lesson): TeacherPdfLesson => {
+    const observations = lesson.observations || [lesson];
+    const observerLevels = observations.map((v) => observerRatingIndex(v.rating));
+    const rated = observerLevels.filter((i) => i >= 0);
+    const scoreLevel = effectiveLevelIndex(lesson);
+    const percent = scorePercent(lesson) ?? preliminaryPercent(lesson);
+    const levels = [scoreLevel, ...(rated.length ? [Math.min(...rated)] : [])].filter((i) => i >= 0);
+    return {
+      lesson,
+      date: lesson.date,
+      className: lesson.className,
+      subject: lesson.subject,
+      total: lesson.score.total ?? (percent == null ? null : (percent * lesson.score.max) / 100),
+      max: lesson.score.max,
+      percent,
+      preliminary: lesson.score.total == null,
+      scoreLevel,
+      observerLevels,
+      lessonLevel: levels.length ? Math.min(...levels) : -1,
+    };
+  });
+  const blocks = REPORT_BLOCKS.map((b): TeacherPdfBlock => {
+    const sums = lessonRows.map((l) => blockSum(l, b.codes));
+    const values = sums.map((s) => s.value);
+    const percents = sums.map((s) => pct(s.value, s.max)).filter((p): p is number => p != null);
+    const maxes = [...new Set(sums.filter((s) => s.max).map((s) => s.max))].sort((x, y) => x - y);
+    const percent = percents.length ? mean(percents) : null;
+    return {
+      n: b.n,
+      title: b.title,
+      values,
+      mean: mean(values),
+      maxText: maxes.length > 1 ? `${maxes[0]}-${maxes[maxes.length - 1]}` : String(maxes[0] ?? ""),
+      percent,
+      grade: reportBlockGrade(percent),
+    };
+  });
+  // Пункты: средний процент по урокам, где пункт учитывается.
+  const allObservations = lessonRows.flatMap((l) => l.observations || [l]);
+  const itemStats = REPORT_BLOCKS.flatMap((b) =>
+    b.codes.map((code) => {
+      const found = lessonRows
+        .map((l) => l.score.items.find((i) => i.code === code))
+        .filter((i): i is DirectItem => Boolean(i && !i.na && i.value != null));
+      if (!found.length) return null;
+      const value = mean(found.map((i) => i.value))!;
+      const max = mean(found.map((i) => i.max))!;
+      const percent = mean(found.map((i) => (i.value! / i.max) * 100))!;
+      return {
+        block: b.n,
+        code,
+        full: found.every((i) => i.value === i.max),
+        weakAllowed: reportWeakAllowed(code, allObservations),
+        item: {
+          code: reportItemCode(code),
+          title: reportItemTitle(code),
+          value,
+          max,
+          percent,
+          text: "",
+        } as TeacherPdfItem,
+      };
+    }),
+  ).filter((s): s is NonNullable<typeof s> => s != null);
+  const good = blocks
+    .filter((b) => b.grade === "сильная сторона")
+    .map((b) => ({
+      n: b.n,
+      title: b.title,
+      items: itemStats.filter((s) => s.block === b.n && s.full).map((s) => ({ code: s.item.code, title: s.item.title })),
+    }));
+  const improve = blocks
+    .map((b) => ({
+      n: b.n,
+      title: b.title,
+      items: itemStats
+        .filter((s) => s.block === b.n && s.item.percent < 70 && s.weakAllowed)
+        .map((s) => s.item),
+    }))
+    .filter((b) => b.items.length);
+  const byCode = (a: { code: string }, b: { code: string }) => a.code.localeCompare(b.code, "ru", { numeric: true });
+  // «Сильные стороны»: все пункты из колонки «Хорошо»; без формулировки в справочнике только название пункта.
+  const goodCodes = new Set(good.flatMap((b) => b.items.map((i) => i.code)));
+  const strengths = itemStats
+    .filter((s) => goodCodes.has(s.item.code))
+    .map((s) => ({ ...s.item, text: REPORT_PHRASES[s.code]?.strength?.trim() || "" }));
+  const growth = itemStats
+    .filter((s) => s.item.percent < 85 && s.weakAllowed)
+    .sort((a, b) => a.item.percent - b.item.percent || byCode(a.item, b.item))
+    .slice(0, 3)
+    .map((s) => ({ ...s.item, text: REPORT_PHRASES[s.code]?.growth || s.item.title }));
+  const lessonPercents = lessonRows
+    .filter((l) => l.score.total != null)
+    .map((l) => scorePercent(l))
+    .filter((p): p is number => p != null);
+  const percent = lessonPercents.length ? mean(lessonPercents) : null;
+  let observerLowest: TeacherPdfData["observerLowest"] = null;
+  for (const l of lessons)
+    for (const level of l.observerLevels)
+      if (level >= 0 && (!observerLowest || level < observerLowest.level || (level === observerLowest.level && l.date > observerLowest.date)))
+        observerLowest = { level, date: l.date };
+  const first = own[0];
+  return {
+    teacher: first?.teacher || "",
+    department: first?.department || "",
+    subjects: [...new Set(own.map((v) => v.subject).filter(Boolean))],
+    from: period.from,
+    to: period.to,
+    periodLabel: period.label,
+    lessonCount: lessons.length,
+    observationCount: own.length,
+    percent,
+    scoreLevel: levelIndex(percent),
+    observerLowest,
+    lessons,
+    blocks,
+    good,
+    improve,
+    strengths,
+    growth,
+  };
 }

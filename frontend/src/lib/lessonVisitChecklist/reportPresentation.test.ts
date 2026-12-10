@@ -47,6 +47,16 @@ import {
   dynamicsTable,
   dynamicsTrend,
   type DynamicsPeriod,
+  lessonPdfData,
+  observerSummaryText,
+  reportPdfAllowedFor,
+  reportWeakAllowed,
+  teacherPdfData,
+  REPORT_BLOCKS,
+  REPORT_PHRASES,
+  REPORT_WEAK_NOTE,
+  reportBlockName,
+  reportPhrasesMissing,
 } from "./reportPresentation.ts";
 // Форма до 4.1 (действовала до 08.11.2026): старые чек-листы и их баллы.
 const seed = JSON.parse(
@@ -894,4 +904,172 @@ test("Динамика: месяцы с сентября по текущий, м
   ]);
   assert.equal(dynamicsLevel(84.6), 4);
   assert.equal(dynamicsLevel(null), -1);
+});
+
+
+/* ───────────── PDF «Отчёт по уроку» и «Сводка по педагогу» (ТЗ 10.12.2026), условные данные ───────────── */
+const form41 = JSON.parse(readFileSync(new URL("./defaultSeed.json", import.meta.url), "utf8"));
+const pdfDirectory = {
+  departments: [
+    { id: "d1", name: "Кафедра А" },
+    { id: "d2", name: "Кафедра Б" },
+  ],
+  teachers: [{ id: "t1", name: "Учитель Условный Первый", departmentId: "d1" }],
+};
+const q41 = (code: string) => form41.sections.flatMap((s: { questions: { code: string }[] }) => s.questions).find((x: { code: string }) => x.code === code);
+/** Все пункты с лучшим вариантом; 5.3: фронтальный опрос и решение задач (базовые 3 из 9). */
+const bestPicks: Record<string, number | number[]> = {
+  "1.1": 0, "2.1": 1, "2.2": 0, "2.3": 0, "3.1": 0, "3.2": 0, "3.3": 0, "3.5": 0, "3.6": 0,
+  "4.1": 0, "4.2": 0, "5.1": [0], "5.2": 0, "5.3": [0, 4], "6.2": 0, "7.1": 0, "8.2": 0,
+  "9.1": 0, "9.3": 0, "10.1": 0, "11.1": 0, "12.1": 1,
+};
+let pdfId = 100;
+function pdfRow(
+  visitor: string,
+  picks: Record<string, number | number[]>,
+  general: Record<string, string> = {},
+) {
+  const answers: Record<string, string | string[]> = {};
+  for (const [code, i] of Object.entries({ ...bestPicks, ...picks })) {
+    const q = q41(code) as { id: string; options: string[] };
+    answers[q.id] = Array.isArray(i) ? i.map((k) => q.options[k]) : q.options[i];
+  }
+  answers[(q41("12.2") as { id: string }).id] = `Выводы ${visitor}`;
+  return {
+    id: pdfId++,
+    created_at: "2026-12-02",
+    general: {
+      visit_date: "2026-12-02",
+      visitor_name: visitor,
+      visit_format: "очно",
+      class_name: "7А",
+      subject: "Математика",
+      teacher_id: "t1",
+      ...general,
+    },
+    answers,
+  };
+}
+const pdfReport = (rows: ReturnType<typeof pdfRow>[]) =>
+  buildLessonReport(rows, form41, pdfDirectory, new Date("2026-12-10T10:00:00Z"));
+const pdfLessons = (rows: ReturnType<typeof pdfRow>[]) => lessonObservations(pdfReport(rows).visits);
+
+test("PDF: блоки отчёта дают 100 баллов, у каждого пункта есть формулировки", () => {
+  const codes = REPORT_BLOCKS.flatMap((b) => b.codes);
+  assert.equal(REPORT_BLOCKS.length, 10);
+  assert.equal(new Set(codes).size, codes.length);
+  for (const code of codes) {
+    assert.ok(REPORT_PHRASES[code]?.short && REPORT_PHRASES[code]?.strength && REPORT_PHRASES[code]?.growth, code);
+  }
+  const [lesson] = pdfLessons([pdfRow("Наблюдатель Первый Тестович", {})]);
+  const data = lessonPdfData(lesson);
+  assert.equal(data.blocks.reduce((n, b) => n + b.max, 0), 100);
+});
+
+test("PDF 6.1: урок с двумя чек-листами: итог = среднее, в углу самая низкая оценка и все в скобках", () => {
+  const [lesson] = pdfLessons([
+    pdfRow("Наблюдатель Первый Тестович", { "6.2": 1, "12.1": 2 }), // средний
+    pdfRow("Наблюдатель Второй Тестович", { "8.2": 1, "12.1": 1 }), // высокий
+  ]);
+  const data = lessonPdfData(lesson);
+  const [a, b] = lesson.observations!;
+  assert.equal(data.observers.length, 2);
+  assert.equal(data.total, (a.score.total! + b.score.total!) / 2);
+  assert.equal(data.totalRow.mean, data.total);
+  assert.equal(data.observerLowest, 2);
+  assert.equal(observerSummaryText(data.observerLevels), "наблюдатель: средний (средний, высокий)");
+  assert.equal(observerSummaryText([3, 3]), "наблюдатель: высокий");
+  // Сумма блоков урока равна итогу.
+  assert.equal(data.blocks.reduce((n, x) => n + (x.mean ?? 0), 0), data.total);
+});
+
+test("PDF 6.2: 5.3 с базовыми 3 из 9 не попадает в слабые стороны", () => {
+  const [lesson] = pdfLessons([pdfRow("Наблюдатель Первый Тестович", {})]);
+  const item = lesson.score.items.find((i) => i.code === "5.3")!;
+  assert.equal(item.value, 3);
+  assert.equal(item.max, 9);
+  const data = lessonPdfData(lesson);
+  assert.ok(!data.weak.some((w) => w.code === "5.3"));
+  assert.equal(reportWeakAllowed("5.3", lesson.observations!), false);
+});
+
+test("PDF 6.3: 3.5 «присутствуют» у всех не слабая сторона, «отсутствуют» хотя бы у одного: слабая", () => {
+  const [present] = pdfLessons([
+    pdfRow("Наблюдатель Первый Тестович", { "3.5": 0 }),
+    pdfRow("Наблюдатель Второй Тестович", { "3.5": 0 }),
+  ]);
+  assert.ok(present.score.items.find((i) => i.code === "3.5")!.value! / 3 < 0.7);
+  assert.ok(!lessonPdfData(present).weak.some((w) => w.code === "3.5"));
+  const [absent] = pdfLessons([
+    pdfRow("Наблюдатель Первый Тестович", { "3.5": 0 }),
+    pdfRow("Наблюдатель Второй Тестович", { "3.5": 1 }),
+  ]);
+  const weak = lessonPdfData(absent).weak.find((w) => w.code === "3.5");
+  assert.ok(weak);
+  assert.deepEqual(
+    weak!.answers.map((a) => a.answer),
+    ["присутствуют", "отсутствуют"],
+  );
+});
+
+test("PDF 6.4: блок 3 при исключении 3.6 (2 класс): максимум 14, процент от 14", () => {
+  const [lesson] = pdfLessons([pdfRow("Наблюдатель Первый Тестович", { "3.3": 1 }, { class_name: "2А" })]);
+  const block = lessonPdfData(lesson).blocks.find((b) => b.n === 3)!;
+  assert.equal(block.max, 14);
+  assert.equal(block.percent, (block.mean! / 14) * 100);
+  assert.equal(lessonPdfData(lesson).max, 94);
+});
+
+test("PDF 6.5: сводка: уровень урока = меньший из уровня по баллам и оценки наблюдателя; зона роста ниже 70%", () => {
+  const rows = [
+    pdfRow("Наблюдатель Первый Тестович", { "12.1": 2, "5.2": 1, "5.1": [2] }), // наблюдатель: средний
+    pdfRow("Наблюдатель Первый Тестович", { "12.1": 0 }, { visit_date: "2026-12-04", class_name: "7Б" }),
+  ];
+  const report = pdfReport(rows);
+  const data = teacherPdfData(report.visits, report.visits[0].teacherKey, {
+    from: "2026-11-09",
+    to: "2027-01-10",
+    label: "2-й модуль",
+  });
+  assert.equal(data.lessonCount, 2);
+  const [first, second] = data.lessons;
+  assert.ok(first.scoreLevel >= 3);
+  assert.equal(first.lessonLevel, 2);
+  assert.equal(second.lessonLevel, Math.min(second.scoreLevel, 4));
+  assert.deepEqual(data.observerLowest, { level: 2, date: "2026-12-02" });
+  const block5 = data.blocks.find((b) => b.n === 5)!;
+  assert.ok(block5.percent! < 70);
+  assert.equal(block5.grade, "зона роста");
+  assert.equal(data.blocks.find((b) => b.n === 1)!.grade, "сильная сторона");
+  // 5.3 и 5.2 без «отсутствует» не попадают в «нужно усилить»; 5.2 «отсутствует» попадает.
+  const improve5 = data.improve.find((b) => b.n === 5)!.items.map((i) => i.code);
+  assert.ok(improve5.includes("5.1"));
+  assert.ok(improve5.includes("5.2"));
+  assert.ok(!improve5.includes("5.3"));
+  // Уроки вне периода не попадают.
+  const outside = teacherPdfData(report.visits, report.visits[0].teacherKey, { from: "2026-12-03", to: "2026-12-31", label: "даты" });
+  assert.equal(outside.lessonCount, 1);
+});
+
+test("PDF 6.6: кнопки только при разрешении сервера; руководитель кафедры только по своей кафедре", () => {
+  assert.equal(reportPdfAllowedFor(undefined, pdfDirectory, "Кафедра А"), false);
+  assert.equal(reportPdfAllowedFor({ allowed: false, departments: [] }, pdfDirectory, "Кафедра А"), false);
+  assert.equal(reportPdfAllowedFor({ allowed: true, departments: null }, pdfDirectory, "Кафедра Б"), true);
+  assert.equal(reportPdfAllowedFor({ allowed: true, departments: ["d1"] }, pdfDirectory, "Кафедра А"), true);
+  assert.equal(reportPdfAllowedFor({ allowed: true, departments: ["d1"] }, pdfDirectory, "Кафедра Б"), false);
+  assert.equal(reportPdfAllowedFor({ allowed: true, departments: ["d1"] }, pdfDirectory, ""), false);
+});
+
+test("PDF правки 10.12: сноска 5.3, названия блоков с точкой, «Сильные стороны» = все пункты из «Хорошо»", () => {
+  assert.equal(
+    REPORT_WEAK_NOTE,
+    "Пункт 5.3 «Формы контроля» в слабые стороны не выносится: при отметке форм контроля Пульс ставит базовый балл 3 из 9.",
+  );
+  assert.equal(reportBlockName(REPORT_BLOCKS[0]), "1. Организационный блок");
+  assert.deepEqual(reportPhrasesMissing(), []);
+  const report = pdfReport([pdfRow("Наблюдатель Первый Тестович", { "5.2": 1 })]);
+  const data = teacherPdfData(report.visits, report.visits[0].teacherKey, { from: "2026-11-09", to: "2027-01-10", label: "2-й модуль" });
+  const good = data.good.flatMap((b) => b.items.map((i) => i.code));
+  assert.ok(good.length > 3);
+  assert.deepEqual(data.strengths.map((s) => s.code).sort(), [...good].sort());
 });

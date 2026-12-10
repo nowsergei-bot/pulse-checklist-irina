@@ -104,9 +104,16 @@ import {
   type DynamicsRow,
   type DynamicsTab,
   type DynamicsTrend,
+  lessonPdfData,
+  reportModuleFor,
+  reportPdfAllowedFor,
+  teacherPdfData,
+  VISIT_DYNAMICS_MODULES,
 } from "../lib/lessonVisitChecklist/reportPresentation";
 import {
   VCD_PDF_HIDE_CLASS,
+  downloadLessonReportPdf,
+  downloadTeacherSummaryPdf,
   downloadVisitChecklistPdf,
 } from "../lib/lessonVisitChecklist/visitChecklistCloudPdf";
 import { PDF_CARD_KEEP_TOGETHER_CLASS } from "../lib/pdf/captureElementToPdfA4";
@@ -114,6 +121,7 @@ import {
   editLessonVisitResponse,
   getLessonVisitSelfLinks,
   saveLessonVisitSelfLink,
+  type VisitReportPdfAccess,
 } from "../api/visitChecklist";
 import { useCabinetProfile } from "../lib/cabinet/profile";
 import "./VisitChecklistReportDashboard.css";
@@ -140,6 +148,8 @@ type Props = {
   onResponseEdited?: (row: LessonVisitResponseRow) => void;
   /** Сервер открыл раздел «Динамика» и его листы в выгрузке (ТЗ 09.12.2026). */
   canViewDynamics?: boolean;
+  /** Сервер открыл PDF «Отчёт по уроку» и «Сводка по педагогу» (ТЗ 10.12.2026); departments = null: все кафедры. */
+  reportPdf?: VisitReportPdfAccess;
 };
 const dateText = (date: string) =>
   date ? date.split("-").reverse().join(".") : "Дата не указана";
@@ -1940,6 +1950,7 @@ export default function VisitChecklistReportDashboard({
   canEditResponses = false,
   onResponseEdited,
   canViewDynamics = false,
+  reportPdf,
 }: Props) {
   const [editingId, setEditingId] = useState<number | null>(null);
   const responseById = useMemo(() => new Map(responses.map((r) => [r.id, r])), [responses]);
@@ -2304,6 +2315,43 @@ export default function VisitChecklistReportDashboard({
       preliminaryPercent(v) != null &&
       preliminaryPercent(v)! < 70,
   );
+  /** PDF для администрации: сервер разрешил, а руководителю кафедры только по своей кафедре (по названию из справочника). */
+  const reportPdfAllowed = (departmentName: string) =>
+    reportPdfAllowedFor(reportPdf, directory, departmentName);
+  const pdfLesson = selectedLesson
+    ? lessons.find((l) => (l.observations || [l]).some((o) => o.id === selectedLesson.id)) ||
+      (selectedLesson.self ? undefined : lessons[0])
+    : undefined;
+  const pdfTeacher = teacher ? report.teachers.find((t) => t.key === teacher) : undefined;
+  const todayIso = (() => {
+    const d = now || new Date();
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  })();
+  const currentModule = reportModuleFor(todayIso) || VISIT_DYNAMICS_MODULES[0];
+  const pdfPeriodKind = params.get("pdfPeriod") || "module";
+  const pdfModule =
+    VISIT_DYNAMICS_MODULES.find((m) => m.from === params.get("pdfModule")) || currentModule;
+  const pdfFrom = params.get("pdfFrom") || pdfModule?.from || "",
+    pdfTo = params.get("pdfTo") || pdfModule?.to || "";
+  const [pdfBusy, setPdfBusy] = useState(false);
+  async function downloadReportPdf(kind: "lesson" | "teacher") {
+    setPdfBusy(true);
+    setExportError("");
+    try {
+      if (kind === "lesson" && pdfLesson) await downloadLessonReportPdf(lessonPdfData(pdfLesson));
+      if (kind === "teacher" && pdfTeacher) {
+        const period =
+          pdfPeriodKind === "dates"
+            ? { from: pdfFrom, to: pdfTo, label: `${dateText(pdfFrom)} - ${dateText(pdfTo)}` }
+            : { from: pdfModule.from, to: pdfModule.to, label: pdfModule.name };
+        await downloadTeacherSummaryPdf(teacherPdfData(report.visits, pdfTeacher.key, period));
+      }
+    } catch (error) {
+      setExportError(error instanceof Error ? error.message : "Не удалось сформировать PDF");
+    } finally {
+      setPdfBusy(false);
+    }
+  }
   const heading = selectedLesson
     ? lessonText(selectedLesson)
     : teacher
@@ -2995,6 +3043,16 @@ export default function VisitChecklistReportDashboard({
         </div>
         {detail && (
           <div className="vcr-header__actions">
+            {pdfLesson && reportPdfAllowed(pdfLesson.department) && (
+              <button
+                type="button"
+                className="vcr-action"
+                disabled={pdfBusy}
+                onClick={() => void downloadReportPdf("lesson")}
+              >
+                {pdfBusy ? "Готовим PDF…" : "Скачать отчёт по уроку (PDF)"}
+              </button>
+            )}
             {excelButton}
             <button
               type="button"
@@ -3006,6 +3064,47 @@ export default function VisitChecklistReportDashboard({
           </div>
         )}
       </header>
+      {!selectedLesson && pdfTeacher && reportPdfAllowed(pdfTeacher.department) && (
+        <div className="vcr-filters" aria-label="Сводка по педагогу в PDF">
+          <label>
+            Период сводки{" "}
+            <select
+              value={pdfPeriodKind === "dates" ? "dates" : pdfModule.from}
+              onChange={(e) =>
+                e.target.value === "dates"
+                  ? update({ pdfPeriod: "dates", pdfFrom: pdfModule.from, pdfTo: pdfModule.to })
+                  : update({ pdfPeriod: null, pdfModule: e.target.value, pdfFrom: null, pdfTo: null })
+              }
+            >
+              {VISIT_DYNAMICS_MODULES.map((m) => (
+                <option key={m.from} value={m.from}>
+                  {m.name}
+                  {m.from === currentModule?.from ? " (текущий)" : ""}
+                </option>
+              ))}
+              <option value="dates">Даты с … по …</option>
+            </select>
+          </label>
+          {pdfPeriodKind === "dates" && (
+            <>
+              <label>
+                С <DateField value={pdfFrom} onChange={(iso) => update({ pdfFrom: iso })} />
+              </label>
+              <label>
+                По <DateField value={pdfTo} onChange={(iso) => update({ pdfTo: iso })} />
+              </label>
+            </>
+          )}
+          <button
+            type="button"
+            className="vcr-action"
+            disabled={pdfBusy || (pdfPeriodKind === "dates" && (!pdfFrom || !pdfTo || pdfFrom > pdfTo))}
+            onClick={() => void downloadReportPdf("teacher")}
+          >
+            {pdfBusy ? "Готовим PDF…" : "Скачать сводку по педагогу (PDF)"}
+          </button>
+        </div>
+      )}
       {exportError && <p role="alert">{exportError}</p>}
       {linkError && <p role="alert">{linkError}</p>}
       {!detail && (

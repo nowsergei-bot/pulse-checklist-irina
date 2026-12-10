@@ -18,8 +18,10 @@ const {
   canViewSharedVisitChecklistAnalytics,
   canUseDirectorSummary,
   canViewVisitDynamics,
+  visitReportPdfAccess,
   visitChecklistAnalyticsActor,
 } = require('./lib/visit-checklist-analytics-access');
+const { effectiveGrants } = require('./lib/visit-checklist-department-access');
 const { maybeNotifyKhoroshilovVisitChecklist } = require('./lib/khoroshilov-activity-notify');
 const { applyResponseToSnapshot, rebuildProjectSnapshot } = require('./lib/visit-checklist-cloud-snapshot');
 const phenomenonLib = require('./lib/lesson-visit-checklist').phenomenon;
@@ -388,6 +390,24 @@ async function loadTeacherUnits(pool, draft) {
   }
 }
 
+/** Кнопки PDF «Отчёт по уроку» и «Сводка по педагогу»: решает сервер по сессии (ТЗ 10.12.2026). */
+async function reportPdfAccessFor(pool, user, viaAdminKey, sessionUser, pid, stateJson) {
+  const actor = visitChecklistAnalyticsActor(user, sessionUser);
+  if (viaAdminKey || !actor) return { allowed: false, departments: [] };
+  // Пока (решение Иры 10.12.2026) кнопки PDF видят только те же сотрудники, что и «Динамику»: тот же список и проверка.
+  if (!canViewVisitDynamics(actor, viaAdminKey)) return { allowed: false, departments: [] };
+  let grants = [];
+  if (actor.id != null) {
+    try {
+      grants = await effectiveGrants(pool, actor.id, 'export', pid, stateJson?.pulse_v3 || {});
+    } catch (err) {
+      // Нет таблицы назначений или ошибка запроса: руководителю кафедры отчёты не открываем.
+      console.error('[lesson-visit-projects] report grants unavailable', (err && err.code) || 'error');
+    }
+  }
+  return visitReportPdfAccess(actor, viaAdminKey, grants);
+}
+
 async function handleGetLessonVisitProject(pool, user, viaAdminKey, sessionUser, projectId) {
   const pid = Number(projectId);
   if (!Number.isFinite(pid)) return json(400, { error: 'Invalid id' });
@@ -426,6 +446,8 @@ async function handleGetLessonVisitProject(pool, user, viaAdminKey, sessionUser,
       canEditResponses: canEditResponsesFor(user, viaAdminKey, sessionUser),
       // Раздел «Динамика» и его лист в выгрузке: решает сервер по сессии, ключ API не открывает.
       canViewDynamics: canViewVisitDynamics(visitChecklistAnalyticsActor(user, sessionUser), viaAdminKey),
+      // PDF «Отчёт по уроку» и «Сводка по педагогу»: кому и по каким кафедрам (null = все).
+      reportPdf: await reportPdfAccessFor(pool, user, viaAdminKey, sessionUser, pid, row.state_json),
       // Собственный номер учётной записи человека: нужен, чтобы при закрытом экране его можно было назвать администратору.
       viewerId: viaAdminKey ? null : visitChecklistAnalyticsActor(user, sessionUser)?.id ?? null,
     });

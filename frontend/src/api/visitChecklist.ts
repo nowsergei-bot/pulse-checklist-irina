@@ -2,6 +2,9 @@ import { jdPreviewHeaders } from '../lib/jobDescriptions/preview';
 
 import { API_BASE, apiFetch, adminHeaders, parseJson, apiErrText, clientAppBase } from './http';
 
+/** Доступ к PDF отчётам для администрации (решает сервер): departments = null, если все кафедры. */
+export type VisitReportPdfAccess = { allowed: boolean; departments: string[] | null };
+
 export type LessonVisitProjectRow = {
   id: number;
   title: string;
@@ -56,6 +59,8 @@ export async function getLessonVisitProject(
   canEditResponses: boolean;
   /** Сервер открыл этому пользователю раздел «Динамика» (по его сессии). */
   canViewDynamics: boolean;
+  /** PDF «Отчёт по уроку» и «Сводка по педагогу»: кафедры (id справочника) или null для всех. */
+  reportPdf: VisitReportPdfAccess;
 }> {
   const res = await apiFetch(`${API_BASE}/api/lesson-visit-projects/${projectId}`, { headers: adminHeaders() });
   const data = await parseJson<{
@@ -66,6 +71,7 @@ export async function getLessonVisitProject(
     viewerId?: number | null;
     canEditResponses?: boolean;
     canViewDynamics?: boolean;
+    reportPdf?: { allowed?: boolean; departments?: unknown };
     error?: string;
     message?: string;
   }>(res);
@@ -78,6 +84,14 @@ export async function getLessonVisitProject(
     viewerId: typeof data.viewerId === 'number' ? data.viewerId : null,
     canEditResponses: data.canEditResponses === true,
     canViewDynamics: data.canViewDynamics === true,
+    reportPdf: {
+      allowed: data.reportPdf?.allowed === true,
+      departments: Array.isArray(data.reportPdf?.departments)
+        ? (data.reportPdf!.departments as unknown[]).map(String)
+        : data.reportPdf?.allowed === true
+          ? null
+          : [],
+    },
   };
 }
 

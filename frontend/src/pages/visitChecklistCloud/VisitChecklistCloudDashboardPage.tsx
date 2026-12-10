@@ -4,7 +4,7 @@ import '../../styles/lessonAnalytics.css';
 import { lazy, startTransition, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { getLessonVisitProject, getVisitChecklistDashboard, getVisitChecklistDashboardTeacher, listLessonVisitResponses, patchVisitChecklistDashboardTeacher, postVisitChecklistDashboardRebuild, postVisitChecklistDashboardSchoolAi, postVisitChecklistDashboardTeacherAi } from '../../api/visitChecklist';
-import { type VisitChecklistDashCard, type VisitChecklistDashPayload, type VisitChecklistDashTeacherListItem, type VisitChecklistPrepareProgress, type VisitChecklistSchoolAi, type VisitChecklistSchoolAiReport } from '../../api/visitChecklist';
+import { type VisitChecklistDashCard, type VisitChecklistDashPayload, type VisitChecklistDashTeacherListItem, type VisitChecklistPrepareProgress, type VisitChecklistSchoolAi, type VisitChecklistSchoolAiReport, type VisitReportPdfAccess } from '../../api/visitChecklist';
 import defaultSeed from '../../lib/lessonVisitChecklist/defaultSeed.json';
 import type {
   LessonVisitChecklistConfig,
@@ -159,6 +159,7 @@ function LegacyVisitChecklistCloudDashboardPage({
   const [liveStaffUnits, setLiveStaffUnits] = useState<Record<string, string[]>>({});
   const [canEditResponses, setCanEditResponses] = useState(false);
   const [canViewDynamics, setCanViewDynamics] = useState(false);
+  const [reportPdf, setReportPdf] = useState<VisitReportPdfAccess>({ allowed: false, departments: [] });
   const [liveReady, setLiveReady] = useState(false);
   const [liveLoadErr, setLiveLoadErr] = useState<string | null>(null);
   const [liveRetry, setLiveRetry] = useState(0);
@@ -206,6 +207,7 @@ function LegacyVisitChecklistCloudDashboardPage({
       setLiveStaffUnits(pack?.staffUnits ?? {});
       setCanEditResponses(pack?.canEditResponses === true);
       setCanViewDynamics(pack?.canViewDynamics === true);
+      setReportPdf(pack?.reportPdf ?? { allowed: false, departments: [] });
       onDirectorSummary(pack?.directorSummary === true);
       setLiveReady(true);
     }).catch((error) => {
@@ -473,7 +475,7 @@ function LegacyVisitChecklistCloudDashboardPage({
           </div>
         ) : null}
         {projectId && !liveReady ? <p role="status">Загружаем ответы для сводки…</p> : null}
-        {projectId && liveReady && !liveLoadErr ? <VisitChecklistReportDashboard projectId={projectId} responses={liveResponses} checklist={liveChecklist} directory={liveDirectory || defaultSeed.directory} staffUnits={liveStaffUnits} canEditResponses={canEditResponses} canViewDynamics={canViewDynamics} onResponseEdited={(saved) => setLiveResponses((rows) => rows.map((r) => (r.id === saved.id ? saved : r)))} /> : null}
+        {projectId && liveReady && !liveLoadErr ? <VisitChecklistReportDashboard projectId={projectId} responses={liveResponses} checklist={liveChecklist} directory={liveDirectory || defaultSeed.directory} staffUnits={liveStaffUnits} canEditResponses={canEditResponses} canViewDynamics={canViewDynamics} reportPdf={reportPdf} onResponseEdited={(saved) => setLiveResponses((rows) => rows.map((r) => (r.id === saved.id ? saved : r)))} /> : null}
         {canArchive ? (
           <p className={`vcd-archive-link ${VCD_PDF_HIDE_CLASS}`}>
             <button type="button" className="vcr-link" aria-expanded={archiveOpen} onClick={onToggleArchive}>

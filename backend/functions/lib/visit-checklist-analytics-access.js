@@ -148,7 +148,37 @@ function canViewVisitDynamics(sessionUser, viaAdminKey, keys = VISIT_DYNAMICS_PE
   return !viaAdminKey && Boolean(visitDynamicsViewerKey(sessionUser, keys));
 }
 
+/**
+ * PDF «Отчёт по уроку» и «Сводка по педагогу» (ТЗ 10.12.2026): только администрации, в отчётах баллы и ФИО наблюдателей.
+ * Полный доступ (все кафедры): группа аналитики (VISIT_CHECKLIST_ANALYTICS_PEOPLE), заместители директора
+ * (CABINET_ADMINISTRATION_DEPUTIES), право «*», pulse.analytics.all, pulse.director.checklist.
+ * Руководитель кафедры: только кафедры из действующих назначений (pulse_v3.leaders и pulse_visit_report_grants);
+ * назначение без кафедры даёт все кафедры. Учителю и ключу API отчёты не открываются.
+ * grants: результат effectiveGrants(...) из visit-checklist-department-access ([{ department_id, lesson_id }]).
+ * Ответ: { allowed, departments } где departments = null (все кафедры) или список id кафедр справочника.
+ */
+function visitReportPdfAccess(sessionUser, viaAdminKey, grants = []) {
+  const closed = { allowed: false, departments: [] };
+  if (viaAdminKey || !sessionUser) return closed;
+  const permissions = Array.isArray(sessionUser.permissions) ? sessionUser.permissions : [];
+  const { isCabinetAdministrationDeputy } = require('./cabinet-administration-deputies');
+  if (
+    permissions.includes('*') ||
+    permissions.includes('pulse.analytics.all') ||
+    permissions.includes('pulse.director.checklist') ||
+    findVisitChecklistAnalyticsPerson(sessionUser) ||
+    isCabinetAdministrationDeputy(sessionUser)
+  ) {
+    return { allowed: true, departments: null };
+  }
+  const departmentGrants = (Array.isArray(grants) ? grants : []).filter((g) => g && g.lesson_id == null);
+  if (departmentGrants.some((g) => g.department_id == null)) return { allowed: true, departments: null };
+  const departments = [...new Set(departmentGrants.map((g) => String(g.department_id)))];
+  return departments.length ? { allowed: true, departments } : closed;
+}
+
 module.exports = {
+  visitReportPdfAccess,
   VISIT_DYNAMICS_PERSON_KEYS,
   visitDynamicsViewerKey,
   canViewVisitDynamics,

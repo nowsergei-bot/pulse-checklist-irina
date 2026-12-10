@@ -6,6 +6,7 @@ import {
   listLessonVisitResponses,
   saveNewTeacherIds,
   type VisitChecklistDashPayload,
+  type VisitReportPdfAccess,
 } from '../../api/visitChecklist';
 import { useDocumentTitle } from '../../hooks/useDocumentTitle';
 import { useCabinetLoadOverlay } from '../../hooks/useCabinetLoadOverlay';
@@ -62,6 +63,7 @@ export default function VisitChecklistDirectorDashboardPage() {
   const [viewerId, setViewerId] = useState<number | null>(null);
   const [canEditResponses, setCanEditResponses] = useState(false);
   const [canViewDynamics, setCanViewDynamics] = useState(false);
+  const [reportPdf, setReportPdf] = useState<VisitReportPdfAccess>({ allowed: false, departments: [] });
   const [canOpenAnalytics, setCanOpenAnalytics] = useState(false);
   const [liveReady, setLiveReady] = useState(false);
   const [params] = useSearchParams();
@@ -175,6 +177,7 @@ export default function VisitChecklistDirectorDashboardPage() {
         setViewerId(pack?.viewerId ?? null);
         setCanEditResponses(pack?.canEditResponses === true);
         setCanViewDynamics(pack?.canViewDynamics === true);
+        setReportPdf(pack?.reportPdf ?? { allowed: false, departments: [] });
         setLiveReady(true);
       })
       .catch((error) => {
@@ -260,6 +263,7 @@ export default function VisitChecklistDirectorDashboardPage() {
             projectId={canEditResponses ? projectId : undefined}
             canEditResponses={canEditResponses}
             canViewDynamics={canViewDynamics}
+            reportPdf={reportPdf}
             onResponseEdited={(saved) =>
               setLiveResponses((rows) => rows.map((r) => (r.id === saved.id ? saved : r)))
             }
