@@ -896,7 +896,7 @@ export async function buildTeacherSummaryPdf(data: TeacherPdfData, assets: Repor
     else w.paragraph('Пунктов с полным баллом на всех уроках в блоках «сильная сторона» нет.');
     w.section('Над чем стоит работать');
     if (data.growth.length) w.bullets(data.growth.map(point));
-    else w.paragraph('Все пункты от 85%.');
+    else w.paragraph('Пунктов ниже 70% нет.');
   }
   w.footers();
   return w.doc;

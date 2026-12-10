@@ -61,6 +61,7 @@ import {
   LEVEL_LIMIT,
   levelLimitCodes,
   mismatchText,
+  mismatchByDirection,
   observerLevel,
   COVERAGE_EXCLUDED_DEPARTMENT_IDS,
   DIRECTOR_PERIODS,
@@ -258,7 +259,7 @@ function ScoreLevel({
   visit?: ReportVisit;
 }) {
   const observed = Boolean(visit && !visit.self);
-  const mismatch = observed ? mismatchText(visit!) : "";
+  const mismatch = observed ? mismatchByDirection(visit!) : { lower: "", higher: "" };
   return (
     <span className="vcr-scorecell">
       <span className="vcr-scorecell__value">{text}</span>
@@ -269,9 +270,14 @@ function ScoreLevel({
         limit={observed ? levelLimitCodes(visit!) : []}
       />
       {observed && <ObserverRatingBadge visit={visit!} />}
-      {mismatch && (
-        <span className="vcr-mismatch" title={mismatch}>
-          ⚠ {mismatch}
+      {mismatch.lower && (
+        <span className="vcr-mismatch" title={mismatch.lower}>
+          ⚠ {mismatch.lower}
+        </span>
+      )}
+      {mismatch.higher && (
+        <span className="vcr-mismatch vcr-mismatch--higher" title={mismatch.higher}>
+          {mismatch.higher}
         </span>
       )}
     </span>
@@ -2334,6 +2340,8 @@ export default function VisitChecklistReportDashboard({
   const pdfFrom = params.get("pdfFrom") || pdfModule?.from || "",
     pdfTo = params.get("pdfTo") || pdfModule?.to || "";
   const [pdfBusy, setPdfBusy] = useState(false);
+  /** «Сводка по педагогу · PDF»: перед скачиванием выбор периода. */
+  const [pdfPeriodOpen, setPdfPeriodOpen] = useState(false);
   async function downloadReportPdf(kind: "lesson" | "teacher") {
     setPdfBusy(true);
     setExportError("");
@@ -2470,7 +2478,9 @@ export default function VisitChecklistReportDashboard({
           <td>
             {f.description}
             {f.direction && (
-              <small>Общая оценка {f.direction} результата чек-листа</small>
+              <small className={f.direction === "ниже" ? "vcr-mismatch" : "vcr-mismatch vcr-mismatch--higher"}>
+                {f.direction === "ниже" ? "⚠ " : ""}Общая оценка {f.direction} результата чек-листа
+              </small>
             )}
           </td>
           <td>
@@ -3050,7 +3060,17 @@ export default function VisitChecklistReportDashboard({
                 disabled={pdfBusy}
                 onClick={() => void downloadReportPdf("lesson")}
               >
-                {pdfBusy ? "Готовим PDF…" : "Скачать отчёт по уроку (PDF)"}
+                {pdfBusy ? "Готовим PDF…" : "Отчёт по уроку · PDF"}
+              </button>
+            )}
+            {!selectedLesson && pdfTeacher && reportPdfAllowed(pdfTeacher.department) && (
+              <button
+                type="button"
+                className="vcr-action"
+                aria-expanded={pdfPeriodOpen}
+                onClick={() => setPdfPeriodOpen((open) => !open)}
+              >
+                Сводка по педагогу · PDF
               </button>
             )}
             {excelButton}
@@ -3064,7 +3084,7 @@ export default function VisitChecklistReportDashboard({
           </div>
         )}
       </header>
-      {!selectedLesson && pdfTeacher && reportPdfAllowed(pdfTeacher.department) && (
+      {!selectedLesson && pdfTeacher && pdfPeriodOpen && reportPdfAllowed(pdfTeacher.department) && (
         <div className="vcr-filters" aria-label="Сводка по педагогу в PDF">
           <label>
             Период сводки{" "}
@@ -3101,7 +3121,7 @@ export default function VisitChecklistReportDashboard({
             disabled={pdfBusy || (pdfPeriodKind === "dates" && (!pdfFrom || !pdfTo || pdfFrom > pdfTo))}
             onClick={() => void downloadReportPdf("teacher")}
           >
-            {pdfBusy ? "Готовим PDF…" : "Скачать сводку по педагогу (PDF)"}
+            {pdfBusy ? "Готовим PDF…" : "Скачать"}
           </button>
         </div>
       )}

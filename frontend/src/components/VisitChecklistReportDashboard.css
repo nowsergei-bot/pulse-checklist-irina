@@ -1231,6 +1231,18 @@ small.vcr-edited {
   line-height: 1.3;
 }
 
+/* Наблюдатель оценил выше, чем по баллам: нейтрально, без красного и без значка (Ира, 10.12.2026). */
+.vcr-mismatch--higher,
+.vcr-dashboard td small.vcr-mismatch--higher {
+  color: #6b6b6b;
+  font-weight: 500;
+}
+/* «Расхождения в оценках»: «ниже результата чек-листа» красным, как строка под плашками. */
+.vcr-dashboard td small.vcr-mismatch:not(.vcr-mismatch--higher) {
+  color: #a8362a;
+  font-weight: 600;
+}
+
 /* «Динамика посещений» (ТЗ 09.12.2026): вид по прототипу Иры и мониторингу тестирований. */
 .vcr-dyn h3 {
   font-size: 1.35rem;

@@ -186,6 +186,20 @@ export function mismatchText(visit: ReportVisit): string {
     )
     .join("; ");
 }
+/**
+ * Строка «расхождение» по направлению (Ира, 10.12.2026): наблюдатель ниже уровня по баллам — красным со значком,
+ * выше — нейтральным серым без значка. Тексты как в mismatchText.
+ */
+export function mismatchByDirection(visit: ReportVisit): { lower: string; higher: string } {
+  const list = observerMismatches(visit);
+  const several = (visit.observations?.length || 1) > 1;
+  const text = (m: ObserverMismatch) =>
+    `расхождение${several ? ` (${shortName(m.visit.visitor)})` : ""}: по баллам ${lower(m.score)}, наблюдатель ${lower(m.observer)}`;
+  return {
+    lower: list.filter((m) => m.observer < m.score).map(text).join("; "),
+    higher: list.filter((m) => m.observer > m.score).map(text).join("; "),
+  };
+}
 export const DISCREPANCY_NAMES = {
   А: "Общая оценка не совпадает с чек-листом",
   Б: "Наблюдатели разошлись",
@@ -1889,7 +1903,7 @@ export const REPORT_PHRASES: Record<string, { short: string; strength: string; g
   "2.1": {
     short: "постановка целей",
     strength: "Цели урока формулируются вместе с учениками или самими учениками.",
-    growth: "Вовлекать учеников в формулировку целей урока.",
+    growth: "Вовлекать учеников в формулирование целей урока.",
   },
   "2.2": {
     short: "цели и тема урока",
@@ -1924,7 +1938,7 @@ export const REPORT_PHRASES: Record<string, { short: string; strength: string; g
   "3.6": {
     short: "дифференциация заданий",
     strength: "Задания дифференцированы по уровню подготовки учеников.",
-    growth: "Готовить задания разного уровня сложности для разных групп учеников.",
+    growth: "Предусматривать задания разного уровня сложности для разных групп учеников.",
   },
   "3.8": {
     short: "домашнее задание",
@@ -2352,11 +2366,13 @@ export function teacherPdfData(
   const strengths = itemStats
     .filter((s) => goodCodes.has(s.item.code))
     .map((s) => ({ ...s.item, text: REPORT_PHRASES[s.code]?.strength?.trim() || "" }));
+  // «Над чем стоит работать»: все пункты из колонки «Нужно усилить» (Ира, 10.12.2026), от самого низкого;
+  // без формулировки в справочнике только название пункта.
+  const improveCodes = new Set(improve.flatMap((b) => b.items.map((i) => i.code)));
   const growth = itemStats
-    .filter((s) => s.item.percent < 85 && s.weakAllowed)
+    .filter((s) => improveCodes.has(s.item.code))
     .sort((a, b) => a.item.percent - b.item.percent || byCode(a.item, b.item))
-    .slice(0, 3)
-    .map((s) => ({ ...s.item, text: REPORT_PHRASES[s.code]?.growth || s.item.title }));
+    .map((s) => ({ ...s.item, text: REPORT_PHRASES[s.code]?.growth?.trim() || "" }));
   const lessonPercents = lessonRows
     .filter((l) => l.score.total != null)
     .map((l) => scorePercent(l))

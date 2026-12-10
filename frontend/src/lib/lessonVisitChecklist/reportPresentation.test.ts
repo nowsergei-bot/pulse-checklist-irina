@@ -57,6 +57,7 @@ import {
   REPORT_WEAK_NOTE,
   reportBlockName,
   reportPhrasesMissing,
+  mismatchByDirection,
 } from "./reportPresentation.ts";
 // Форма до 4.1 (действовала до 08.11.2026): старые чек-листы и их баллы.
 const seed = JSON.parse(
@@ -1072,4 +1073,28 @@ test("PDF правки 10.12: сноска 5.3, названия блоков с
   const good = data.good.flatMap((b) => b.items.map((i) => i.code));
   assert.ok(good.length > 3);
   assert.deepEqual(data.strengths.map((s) => s.code).sort(), [...good].sort());
+});
+
+test("расхождение: наблюдатель ниже уровня по баллам — lower (красным), выше — higher (серым)", () => {
+  const [low] = pdfLessons([pdfRow("Наблюдатель Первый Тестович", { "12.1": 2 })]); // баллы высокие, наблюдатель средний
+  const a = mismatchByDirection(low.observations![0]);
+  assert.match(a.lower, /наблюдатель средний/);
+  assert.equal(a.higher, "");
+  const [high] = pdfLessons([
+    pdfRow("Наблюдатель Второй Тестович", { "3.6": 1, "5.2": 1, "6.2": 2, "3.5": 1, "2.1": 3, "5.1": [2], "12.1": 0 }),
+  ]);
+  const b = mismatchByDirection(high.observations![0]);
+  assert.equal(b.lower, "");
+  assert.match(b.higher, /наблюдатель очень высокий/);
+});
+
+test("PDF: «Над чем стоит работать» = все пункты из «Нужно усилить»", () => {
+  const report = pdfReport([
+    pdfRow("Наблюдатель Первый Тестович", { "2.1": 3, "3.6": 1, "5.2": 1, "5.1": [2] }),
+  ]);
+  const data = teacherPdfData(report.visits, report.visits[0].teacherKey, { from: "2026-11-09", to: "2027-01-10", label: "2-й модуль" });
+  const improve = data.improve.flatMap((b) => b.items.map((i) => i.code));
+  assert.ok(improve.includes("2.1") && improve.includes("3.6"));
+  assert.deepEqual(data.growth.map((g) => g.code).sort(), [...improve].sort());
+  assert.equal(data.growth.find((g) => g.code === "3.6")!.text, "Предусматривать задания разного уровня сложности для разных групп учеников.");
 });
