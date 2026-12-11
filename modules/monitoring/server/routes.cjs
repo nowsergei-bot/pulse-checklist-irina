@@ -10,6 +10,7 @@ const specs = require('./specs.cjs');
 const works = require('./works.cjs');
 const sheet = require('./sheet.cjs');
 const rosters = require('./rosters.cjs');
+const rosterCheck = require('./roster-check.cjs');
 const rosterImport = require('./roster-import.cjs');
 const groupTeachers = require('./group-teachers.cjs');
 const { analytics, riskList } = require('./analytics.cjs');
@@ -112,6 +113,8 @@ module.exports = async function route({ path, method, query, body, user, db, fil
     const data = parseBody(body);
     if (!data) return { status: 400, body: { error: 'bad_request' } };
     // Составы групп из файла: пробный прогон без записи, применение, возврат к Пульсу.
+    // Сверка файла с текущими составами модуля на сегодня: только чтение.
+    if (path === '/rosters/check') return rosterCheck.run(db, data);
     if (path === '/rosters/import/preview') return rosterImport.preview(db, data);
     if (path === '/rosters/import/apply') return rosterImport.apply(db, user, userId, data);
     if (path === '/rosters/import/cancel') return rosterImport.cancel(db, user, userId);

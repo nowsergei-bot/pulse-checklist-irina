@@ -3,6 +3,7 @@ import { useSearchParams } from 'react-router-dom';
 import { api, useApi } from './api';
 import Dialog from './Dialog';
 import RosterImport from './RosterImport';
+import RosterCheck from './RosterCheck';
 import GroupTeachers from './GroupTeachers';
 import './rosters.css';
 
@@ -214,6 +215,7 @@ export default function RostersPage() {
   return (
     <div className="mon-rost">
       <p className="mon-note mon-hint">Состав берётся из Пульса или из загруженного файла. Здесь можно поправить его для модуля: в Пульсе составы не меняются. Поправки, загрузки и назначения учителей видны только администраторам данных.</p>
+      <RosterCheck />
       <RosterImport onApplied={() => { reload(); reloadList(); }} onTeachersApplied={() => setTeachersKey(k => k + 1)} />
       <GroupTeachers key={teachersKey} />
       <div className="mon-toolbar">

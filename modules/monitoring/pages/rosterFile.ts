@@ -76,3 +76,64 @@ export async function readRosterFile(file: File): Promise<{ rows: RosterRow[]; t
   if (!rows.length) throw new Error('На листе «Составы» нет учеников');
   return { rows, teachers: [...teachers.values()] };
 }
+
+// Сверка составов (Модуль 2): тот же лист «Составы», но с отдельными столбцами «Тип», «Ученик для сопоставления»,
+// «Класс», «Проверить». Сопоставление идёт по «Ученик для сопоставления», если такого столбца нет, по «ФИО»
+// или «Ученик». На сервер уходят только эти поля; файл никуда не отправляется.
+// Параллель, группа, тип, учитель, ученик для сопоставления, класс, «Проверить», ученик как в списке.
+export type CheckRow = [string, string, string, string, string, string, string, string];
+
+export async function readRosterCheckFile(file: File): Promise<CheckRow[]> {
+  if (file.size > 5 * 1024 * 1024) throw new Error('Файл больше 5 МиБ');
+  const ExcelJS = (await import('exceljs')).default;
+  const wb = new ExcelJS.Workbook();
+  try {
+    await wb.xlsx.load(await file.arrayBuffer());
+  } catch {
+    throw new Error('Не удалось прочитать файл. Нужен файл Excel (.xlsx).');
+  }
+  const ws = wb.worksheets.find(w => norm(w.name) === SHEET);
+  if (!ws) throw new Error('В файле нет листа «Составы»');
+
+  let headerRow = 0;
+  const col: Record<string, number> = {};
+  for (let r = 1; r <= Math.min(ws.rowCount, 20) && !headerRow; r += 1) {
+    const found: Record<string, number> = {};
+    ws.getRow(r).eachCell((cell, c) => {
+      const text = norm(plain(cell.value));
+      if (text.includes('иностран')) return;
+      if (text.includes('учител')) found.teacher = c;
+      else if (text.includes('для сопоставления')) found.match = c;
+      else if (text.startsWith('ученик') || text.startsWith('фио')) found.listed = found.listed || c;
+      else if (text === 'группа') found.group = c;
+      else if (text === 'параллель') found.parallel = c;
+      else if (text === 'тип') found.type = c;
+      else if (text.startsWith('класс')) found.cls = c;
+      else if (text.startsWith('проверить')) found.check = c;
+    });
+    if ((found.match || found.listed) && found.group) { headerRow = r; Object.assign(col, found); }
+  }
+  if (!headerRow) throw new Error('На листе «Составы» не найдены столбцы «Группа» и «Ученик»');
+
+  const rows: CheckRow[] = [];
+  let parallel = '';
+  let group = '';
+  let type = '';
+  let teacher = '';
+  for (let r = headerRow + 1; r <= ws.rowCount; r += 1) {
+    const row = ws.getRow(r);
+    const get = (c?: number) => (c ? plain(row.getCell(c).value) : '');
+    parallel = get(col.parallel) || parallel;
+    const nextGroup = get(col.group);
+    if (nextGroup && nextGroup !== group) { teacher = ''; type = ''; }
+    group = nextGroup || group;
+    type = get(col.type) || type;
+    teacher = get(col.teacher) || teacher;
+    const listed = get(col.listed);
+    const name = get(col.match) || listed;
+    if (!name) continue;
+    rows.push([parallel, group, type, teacher, name, get(col.cls), get(col.check), listed || name]);
+  }
+  if (!rows.length) throw new Error('На листе «Составы» нет учеников');
+  return rows;
+}
