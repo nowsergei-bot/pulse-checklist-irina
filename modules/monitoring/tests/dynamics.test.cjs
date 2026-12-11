@@ -165,4 +165,23 @@ test('динамика в базе', { skip: !url && 'нет MONITORING_TEST_DAT
     const r = await call(1, '/progress/dynamics');
     assert.deepEqual(row(r.body, '11 А').progress.total, { up: 2, same: 0, down: 2, no_data: 1, students: 5 });
   });
+  await t.test('таблица «группа × работа» по составам на дату работы после загрузки составов', async () => {
+    // Ученик 6 переходит из 11 Ц в 11 А с 01.11: между «Пробным ЕГЭ 1» (20.10) и «Пробным ЕГЭ 2» (10.12).
+    const l = await one("INSERT INTO monitoring.roster_loads (from_date, created_by, created_by_name) VALUES ('2026-11-01', 1, 'Администратор') RETURNING id");
+    await db.query('INSERT INTO monitoring.roster_load_groups VALUES ($1, 1), ($1, 2)', [l.id]);
+    await db.query('INSERT INTO monitoring.roster_load_members VALUES ($1, 1, 1), ($1, 1, 2), ($1, 1, 3), ($1, 1, 4), ($1, 1, 5), ($1, 1, 6)', [l.id]);
+    const r = await call(1, '/progress/dynamics', 'GET', { group: '1' });
+    const g = (title) => r.body.table.groups.find(x => x.title === title).total;
+    // «Пробный ЕГЭ 1» по прежним составам: ученик 6 в 11 Ц; «Пробный ЕГЭ 2» по новым: в 11 А, в 11 Ц никого.
+    assert.deepEqual(g('11 Ц').cells.map(c => c && [c.percent, c.n]), [[80, 1], [65, 1], null]);
+    assert.deepEqual(g('11 А').cells.map(c => c && [c.percent, c.n]), [[50, 4], null, [50, 6]]);
+    // «К старту» 11 А: сейчас в группе ученики 1-6, каждый от своего входного: (5 - 5 + 4 - 4 - 30) / 5 = -6.
+    assert.deepEqual(g('11 А').to_start, { diff: -6, kind: 'down' });
+    // Его собственный «К старту» тот же, где бы ни были записаны баллы.
+    assert.equal(r.body.students.find(x => x.id === 6).to_start, -30);
+    assert.equal(r.body.table.roster_note, 'Составы групп менялись с 01.11.2026: Пробный ЕГЭ 1 по составам до 01.11, Пробный ЕГЭ 2 по новым.');
+    // Без загрузки строки нет.
+    await db.query('UPDATE monitoring.roster_loads SET cancelled_at = now(), cancelled_by = 1 WHERE id = $1', [l.id]);
+    assert.equal((await call(1, '/progress/dynamics')).body.table.roster_note, null);
+  });
 });

@@ -11,6 +11,7 @@ type Row = { cells: Cell[]; to_start: ToStart };
 export type WorkTableData = {
   groups: ({ group_id: number; title: string } & Record<string, Row | number | string>)[];
   parallel: Record<string, Row>;
+  roster_note?: string | null;
 };
 
 const heat = (v: number) => `mon-band--${percentBand(v)}`;
@@ -52,7 +53,7 @@ export default function WorkTable({ table, points, sections, parallel, threshold
       <div className="mon-dyn__block-head">
         <div>
           <h3 className="mon-dyn__title">Динамика: {section.name.toLowerCase()}, {parallel} параллель</h3>
-          <p className="mon-dyn__note">Средний процент выполнения каждой работы и значок к предыдущей работе группы. «К старту»: последняя внесённая работа минус входное. Строка параллели: только ученики, у которых есть и работа, и входное.</p>
+          <p className="mon-dyn__note">Средний процент выполнения каждой работы по составу группы на дату работы. Значок к предыдущей работе и «К старту» считаются по ученикам: каждый сравнивается сам с собой; «К старту» по ученикам, которые сейчас в группе, от их входного. Строка параллели: только ученики, у которых есть и работа, и входное.</p>
         </div>
         <div className="mon-segmented" role="group" aria-label="Раздел">
           {sections.map(s => <button key={s.code} type="button" className={s.code === section.code ? 'is-current' : undefined} onClick={() => setCode(s.code)}>{s.name}</button>)}
@@ -87,6 +88,7 @@ export default function WorkTable({ table, points, sections, parallel, threshold
         {BAND_LEGEND.map(b => <span key={b.band}><i className={`mon-band--${b.band}`} />{b.label}</span>)}
         <span><i className="mon-band--empty" />не внесено</span>
       </div>
+      {table.roster_note ? <p className="mon-dyn__muted">{table.roster_note}</p> : null}
       <p className="mon-dyn__muted"><b className="mon-wt__sign is-up">▲</b> рост на {threshold} пунктов и больше к предыдущей работе, <b className="mon-wt__sign is-down">▼</b> снижение, <b className="mon-wt__sign is-same">●</b> без изменений. Наведи на клетку параллели, чтобы увидеть число учеников.</p>
     </section>
   );

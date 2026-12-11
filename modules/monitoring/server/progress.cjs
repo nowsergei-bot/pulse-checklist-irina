@@ -10,7 +10,7 @@ const { catalogColumns, columnMap, placementLinks, currentYear } = require('./sc
 const { loadSpecs } = require('./placement-fields.cjs');
 const { COMMON_SECTIONS, MODULE_SECTION_MAP, suggestCommonSection } = require('./lib/compare.cjs');
 const { percentOf, studentResult } = require('./lib/calc.cjs');
-const { groupStudents, teacherGroupIds } = require('./lib/groups.cjs');
+const { groupStudents, teacherGroupIds, rosterAtSql } = require('./lib/groups.cjs');
 const { structure, groupSpecs } = require('./sheet.cjs');
 
 const SECTION_CODES = COMMON_SECTIONS.map(s => s.code);
@@ -410,6 +410,54 @@ function tableRow(ids, values, points, threshold, paired) {
   return out;
 }
 
+// Строка группы по составам на дату каждой работы (Ира, 11.12, загрузка составов с даты):
+// клетка работы считается по составу группы на дату этой работы (idsAt[ключ точки]);
+// значок к предыдущей работе группы и «К старту» считаются по ученикам: каждый сравнивается сам с собой.
+// Значок: средняя разница у учеников состава этой работы, у которых есть и эта, и предыдущая работа группы.
+// «К старту»: средний прирост учеников, которые сейчас в группе (nowIds), от их собственного входного
+// до их последней внесённой работы, в какой бы группе ни были записаны результаты.
+function tableRowDated(idsAt, nowIds, values, points, threshold) {
+  const out = {};
+  const kindOf = (d) => (d >= threshold ? 'up' : d <= -threshold ? 'down' : 'same');
+  for (const code of ALL_SECTIONS) {
+    const cells = points.map(p => {
+      const list = (idsAt[p.key] || []).map(id => values.get(id)[p.key][code]).filter(v => v !== null);
+      if (!list.length) return null;
+      const raw = list.reduce((a, b) => a + b, 0) / list.length;
+      return { raw, percent: Math.round(raw), n: list.length, trend: null };
+    });
+    let prev = -1;
+    cells.forEach((c, i) => {
+      if (!c) return;
+      if (prev >= 0) {
+        const diffs = (idsAt[points[i].key] || []).map(id => {
+          const v = values.get(id);
+          const a = v[points[i].key][code];
+          const b = v[points[prev].key][code];
+          return a === null || b === null ? null : a - b;
+        }).filter(d => d !== null);
+        if (diffs.length) c.trend = kindOf(roundSym(diffs.reduce((x, y) => x + y, 0) / diffs.length));
+      }
+      prev = i;
+    });
+    const filled = cells.filter(Boolean);
+    const gains = nowIds.map(id => {
+      const v = values.get(id);
+      const start = v.placement ? v.placement[code] : null;
+      const last = [...points].reverse().filter(p => p.key !== 'placement').map(p => v[p.key][code]).find(x => x !== null);
+      return start === null || last === undefined ? null : last - start;
+    }).filter(d => d !== null);
+    let toStart = null;
+    if (filled.length === 1) toStart = { kind: 'one' };
+    else if (gains.length) {
+      const diff = roundSym(gains.reduce((a, b) => a + b, 0) / gains.length);
+      toStart = { diff, kind: kindOf(diff) };
+    } else if (filled.length > 1) toStart = { kind: 'no_start' };
+    out[code] = { cells: cells.map(c => (c ? { percent: c.percent, n: c.n, trend: c.trend } : null)), to_start: toStart };
+  }
+  return out;
+}
+
 // Строка группы или параллели: средние по точкам и разделам, прогресс к выбранной работе, стартовые группы.
 function dynamicsRow(kind, title, ids, values, points, workKey, threshold, extra = {}) {
   const lines = {};
@@ -527,9 +575,47 @@ async function dynamics(db, userId, caps, query) {
     };
   }
   const screen = workScreen(data, parallel, tab, groups, wantedG);
+  // Составы групп на дату каждой работы; входное по составу на дату первой работы параллели.
+  const todayIso = (await db.query('SELECT current_date::text AS d')).rows[0].d;
+  const workDates = works.map(p => p.held_on).filter(Boolean).sort();
+  const dateOf = (p) => (p.key === 'placement' ? (workDates[0] || todayIso) : (p.held_on || todayIso));
+  const rosterCache = new Map();
+  const rosterAt = async (groupId, date) => {
+    const key = `${groupId}:${date}`;
+    if (!rosterCache.has(key)) {
+      const r = await db.query(`SELECT DISTINCT student_id FROM ${rosterAtSql('$1', '$2::date')} x`, [groupId, date]);
+      rosterCache.set(key, r.rows.map(x => Number(x.student_id)));
+    }
+    return rosterCache.get(key);
+  };
+  const tableGroups = [];
+  for (const g of groups) {
+    const idsAt = {};
+    for (const p of points) {
+      idsAt[p.key] = await rosterAt(g.id, dateOf(p));
+      for (const id of idsAt[p.key]) if (!values.has(id)) values.set(id, studentValues(data, points, id));
+    }
+    tableGroups.push({ group_id: g.id, title: g.title, ...tableRowDated(idsAt, data.members.get(g.id).map(m => m.id), values, points, threshold) });
+  }
+  // Строка под таблицей: составы групп этой параллели менялись загрузкой с даты.
+  const loads = (await db.query(
+    `SELECT DISTINCT l.id, l.from_date::text AS from_date FROM monitoring.roster_loads l
+     JOIN monitoring.roster_load_groups lg ON lg.load_id = l.id
+     WHERE l.cancelled_at IS NULL AND lg.group_id = ANY($1::int[]) ORDER BY from_date`,
+    [groups.map(g => g.id)],
+  )).rows;
+  let rosterNote = null;
+  if (loads.length) {
+    const d = loads[loads.length - 1].from_date;
+    const [y, m, dd] = d.split('-');
+    const before = works.filter(p => dateOf(p) < d).map(p => p.title);
+    const after = works.filter(p => dateOf(p) >= d).map(p => p.title);
+    rosterNote = `Составы групп менялись с ${dd}.${m}.${y}: ${[before.length ? `${before.join(', ')} по составам до ${dd}.${m}` : '', after.length ? `${after.join(', ')} по новым` : ''].filter(Boolean).join(', ')}.`;
+  }
   const table = {
-    groups: groups.map(g => ({ group_id: g.id, title: g.title, ...tableRow(data.members.get(g.id).map(m => m.id), values, points, threshold, false) })),
+    groups: tableGroups,
     parallel: tableRow(allIds, values, points, threshold, true),
+    roster_note: rosterNote,
   };
   return {
     status: 200,
