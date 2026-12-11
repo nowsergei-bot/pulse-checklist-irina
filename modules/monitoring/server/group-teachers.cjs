@@ -15,9 +15,12 @@ const notFound = (message) => ({ status: 404, body: { error: 'not_found', messag
 
 // «Иванова А.Б.», «А.Б. Иванова», «Иванова Анна Борисовна»: фамилия и первые буквы имени и отчества.
 // Строчные буквы, ё как е.
+// Латинская буква вместо русской в инициалах («Миллер Н.B.»).
+const LATIN_INITIAL = { a: 'а', b: 'в', c: 'с', e: 'е', h: 'н', k: 'к', m: 'м', o: 'о', p: 'р', t: 'т', x: 'х', y: 'у' };
 function personKey(text) {
   const words = String(text || '').toLowerCase().replace(/ё/g, 'е')
-    .replace(/[^a-zа-я-]+/g, ' ').replace(/\s*-\s*/g, '-').split(' ').filter(Boolean);
+    .replace(/[^a-zа-я-]+/g, ' ').replace(/\s*-\s*/g, '-').split(' ').filter(Boolean)
+    .map(w => (w.length === 1 && LATIN_INITIAL[w] ? LATIN_INITIAL[w] : w));
   const at = words.findIndex(w => w.replace(/-/g, '').length > 1);
   if (at < 0) return null;
   const initials = words.filter((_, i) => i !== at).map(w => w[0]).join('').slice(0, 2);
@@ -25,8 +28,9 @@ function personKey(text) {
 }
 
 // В одной ячейке может быть несколько учителей через запятую, точку с запятой, косую черту или перенос строки.
+// Иностранные коллеги (имя латиницей) не назначаются: у них нет учётной записи в Пульсе (Ира, 11.12).
 function splitTeachers(text) {
-  return String(text || '').split(/[,;/\n]+/).map(t => t.trim()).filter(t => personKey(t));
+  return String(text || '').split(/[,;/\n]+/).map(t => t.trim()).filter(t => /[а-яё]/i.test(t) && personKey(t));
 }
 
 // Инициалы совпадают, если одни начинаются с других: «А.» подходит к «Анна Борисовна».
@@ -111,8 +115,10 @@ function match(rows, { groups, users, english, teacherRole, pulse, assigned }) {
 
   const byGroup = new Map();
   const unknownGroups = new Map();
+  const groupById = new Map(groups.map(g => [g.id, g]));
   for (const row of rows) {
-    const group = resolveGroup(row);
+    // Группа уже найдена (сверка составов сопоставляет ЦГ по учителю) или ищется по коду.
+    const group = row.group_id ? groupById.get(row.group_id) || null : resolveGroup(row);
     if (!group) {
       unknownGroups.set(row.group, (unknownGroups.get(row.group) || 0) + 1);
       continue;
@@ -308,4 +314,4 @@ async function reset(db, user, userId, groupId) {
   return { status: 200, body: { done: true, ...done } };
 }
 
-module.exports = { preview, apply, list, change, reset, personKey, splitTeachers, sameInitials, match };
+module.exports = { preview, apply, list, change, reset, personKey, splitTeachers, sameInitials, match, load, writeGroups };

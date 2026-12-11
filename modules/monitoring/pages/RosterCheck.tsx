@@ -13,6 +13,10 @@ type Decision = {
   key: string; kind: 'not_found' | 'ambiguous' | 'two_groups'; title: string; group: string; cls: string; question: string;
   options: { value: string; label: string }[]; value: string | null; default: string | null;
 };
+type TeacherRow = {
+  group_id: number; file: string; title: string; status: 'same' | 'differs' | 'not_found' | 'ambiguous';
+  file_teachers: { text: string; status: string; full_name: string | null; no_role: boolean; candidates: string[] }[]; now: string[];
+};
 type Move = { key: string; full_name: string; work: string; entered_in: string; scores: number; to: string[]; movable: boolean; reason: string };
 type Report = {
   token: string;
@@ -20,6 +24,7 @@ type Report = {
     rows: number; file_groups: number; groups_resolved: number; groups_unresolved: number; pulse_groups: number; matched: number;
     by_short_name: number; stay: number; come: number; leave: number; not_found: number; ambiguous: number; missing: number;
     untouched_groups: number; decisions: number; pending: number; module2_works: number; module2_movers: number; module2_rows: number;
+    teachers_same: number; teachers_change: number; teachers_problem: number;
   };
   groups: GroupRow[];
   digital_map: { file: string; teacher: string; rows: number; pulse: string; pulse_teachers: string[] }[];
@@ -37,7 +42,10 @@ type Report = {
   two_now: { full_name: string; groups: string[]; in_file: string[] }[];
   module2: Move[];
   module2_works: { id: number; title: string; parallel: number; held_on: string | null }[];
+  teachers: TeacherRow[];
 };
+const TEACHER_STATUS: Record<TeacherRow['status'], string> = { same: 'совпадает', differs: 'обновится при загрузке', not_found: 'не найден в Пульсе, не меняется', ambiguous: 'несколько учётных записей, не меняется' };
+const fileTeacher = (t: TeacherRow['file_teachers'][number]) => (t.full_name ? `${t.full_name}${t.no_role ? ' (нет роли «Учитель»)' : ''}` : t.candidates.length ? `${t.text}: ${t.candidates.join(' или ')}` : `${t.text}: нет учётной записи`);
 type Load = { id: number; from_date: string; groups_count: number; students_count: number; scores_moved: number; created_by_name: string | null; created_at: string; cancelled_at: string | null; cancelled_by_name: string | null };
 
 const cand = (c: Cand) => `${c.full_name}${c.cls ? `, ${c.cls}` : ''} · ${c.groups.length ? c.groups.join(', ') : 'нет в составах'}`;
@@ -115,6 +123,8 @@ function sheets(r: Report, keep: Set<string>): Sheet[] {
     { name: 'Проверить', head: ['Ученик в файле', 'Как в списке', 'Группа', 'Вопрос', 'Итог', 'В Пульсе'], rows: r.checks.map(m => [m.name, m.listed, m.group, m.question, m.outcome, m.found.map(cand).join('; ')]) },
     { name: 'Модуль 2', head: ['Ученик', 'Работа', 'Баллы внесены в группе', 'Заданий с баллом', 'По файлу', 'Баллы'],
       rows: r.module2.map(m => [m.full_name, m.work, m.entered_in, m.scores, to(m.to), m.movable ? (keep.has(m.key) ? 'остаются в старой группе' : 'переносятся в новую группу') : m.reason]) },
+    { name: 'Учителя', head: ['Группа в файле', 'Группа в Пульсе', 'По файлу', 'Сейчас в модуле', 'Итог'],
+      rows: r.teachers.map(t => [t.file, t.title, t.file_teachers.map(fileTeacher).join('; '), t.now.join(', '), TEACHER_STATUS[t.status]]) },
     { name: 'ЦГ', head: ['Группа в файле', 'Учитель в файле', 'Группа в Пульсе', 'Учителя в Пульсе'],
       rows: [...r.digital_map.map(d => [d.file, d.teacher, d.pulse, d.pulse_teachers.join(', ')]),
         ...r.unresolved_groups.map(u => [u.file, u.teacher, 'не сопоставлена', u.candidates.map(c => `${c.title}: ${c.teachers.join(', ')}`).join('; ')])] },
@@ -206,10 +216,10 @@ export default function RosterCheck({ onLoaded }: { onLoaded?: () => void }) {
     if (!rows || !report || !fromIso) return;
     setBusy(true); setError('');
     try {
-      const r = await api<{ groups: number; students: number; scores_moved: number; moved_students: number }>('/rosters/check/apply', {
+      const r = await api<{ groups: number; students: number; scores_moved: number; moved_students: number; teacher_groups: number }>('/rosters/check/apply', {
         method: 'POST', body: { rows, decisions: chosen, token: report.token, from_date: fromIso, keep_scores: [...keep] },
       });
-      setMessage(`Составы загружены с ${date}: групп ${r.groups}, учеников ${r.students}. Перенесено баллов «Модуля 2»: ${r.scores_moved}, учеников: ${r.moved_students}.`);
+      setMessage(`Составы загружены с ${date}: групп ${r.groups}, учеников ${r.students}. Перенесено баллов «Модуля 2»: ${r.scores_moved}, учеников: ${r.moved_students}. Учителя обновлены в группах: ${r.teacher_groups}.`);
       setReport(null); setRows(null);
       reloadLoads(); onLoaded?.();
     } catch (e) {
@@ -270,6 +280,8 @@ export default function RosterCheck({ onLoaded }: { onLoaded?: () => void }) {
             <Fact value={s.pending} label={`спорных строк не решено из ${s.decisions}`} tone={s.pending ? 'err' : 'ok'} />
             <Fact value={s.missing} label="нет ни в одной группе файла" tone={s.missing ? 'warn' : undefined} />
             <Fact value={s.untouched_groups} label="групп нет в файле, не меняются" />
+            <Fact value={s.teachers_change} label={`групп со сменой учителя (совпадает ${s.teachers_same})`} tone={s.teachers_change ? 'warn' : 'ok'} />
+            {s.teachers_problem ? <Fact value={s.teachers_problem} label="групп, где учитель файла не найден однозначно" tone="err" /> : null}
             <Fact value={s.module2_movers} label={`переходящих с баллами «Модуля 2» (работ: ${s.module2_works})`} tone={s.module2_movers ? 'warn' : 'ok'} />
           </div>
 
@@ -320,6 +332,9 @@ export default function RosterCheck({ onLoaded }: { onLoaded?: () => void }) {
 
           <List title="Группы ЦГ: файл и Пульс" open items={report.digital_map} head={['В файле', 'Учитель в файле', 'В Пульсе', 'Учителя в Пульсе']}
             row={d => [d.file, d.teacher, d.pulse, d.pulse_teachers.join(', ')]} />
+          <List title="Учителя: файл и модуль расходятся" open empty="совпадают во всех группах" items={report.teachers.filter(t => t.status !== 'same')}
+            head={['Группа', 'По файлу (без иностранных коллег)', 'Сейчас в модуле', 'При загрузке']}
+            row={t => [t.file, <>{t.file_teachers.map((x, i) => <span key={i} className="mon-imp__cand">{fileTeacher(x)}</span>)}</>, t.now.join(', ') || 'нет', <span className={t.status === 'differs' ? undefined : 'mon-imp__bad'}>{TEACHER_STATUS[t.status]}</span>]} />
           <List title="Группы файла, которые не удалось сопоставить" open items={report.unresolved_groups} head={['В файле', 'Учитель в файле', 'Строк', 'Варианты в Пульсе']}
             row={u => [u.file, u.teacher, String(u.rows), u.candidates.length ? <>{u.candidates.map((c, i) => <span key={i} className="mon-imp__cand">{c.title}: {c.teachers.join(', ') || 'без учителя'}{u.shared ? ' (на неё указывают две группы файла)' : ''}</span>)}</> : 'нет такой группы']} />
           <List title="Нет ни в одной группе файла" open empty="нет" items={report.missing} head={['Ученик', 'Класс', 'Сейчас в группах из файла', 'Остаётся']}
@@ -384,6 +399,7 @@ export default function RosterCheck({ onLoaded }: { onLoaded?: () => void }) {
         <Dialog title="Загрузить составы?" confirmLabel="Загрузить" busy={busy} onConfirm={load} onCancel={() => setConfirm(null)}>
           <p>Групп: {report?.groups.length}, учеников: {s.matched}. Составы этих групп меняются с {date}: для работ с этой даты и позже, в том числе «Модуля 2».</p>
           <p>«Модуль 1», входное тестирование и другие работы до {date} остаются с прежними составами. Группы, которых нет в файле, не меняются.</p>
+          <p>Учителя из файла назначаются в группах: {s.teachers_change}. Назначение действует сразу для всех работ группы; иностранные коллеги не назначаются.</p>
           <p>Баллы «Модуля 2» переносятся в новую группу, учеников: {new Set(moving.map(m => m.full_name)).size}{keep.size ? `; остаются в старой группе: ${keep.size}` : ''}.</p>
         </Dialog>
       ) : null}

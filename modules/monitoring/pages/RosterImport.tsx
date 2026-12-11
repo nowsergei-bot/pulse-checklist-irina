@@ -118,16 +118,17 @@ export default function RosterImport({ onApplied, onTeachersApplied }: { onAppli
     <section className="mon-imp">
       <div className="mon-imp__head">
         <div>
-          <h3 className="mon-imp__title">Составы групп из файла</h3>
+          <h3 className="mon-imp__title">Составы групп из файла на весь год (загрузка 16.10)</h3>
           <p className="mon-note">
             {active
               ? `Действует загрузка от ${when(active.created_at)}, ${active.created_by_name || 'автор не определён'}: групп ${active.groups_count}, учеников ${active.students_count}. Остальные группы как в Пульсе.`
               : 'Загрузок нет: все составы как в Пульсе.'}
           </p>
+          <p className="mon-note">Новый файл составов загружается в блоке «Сверка и загрузка составов с даты» выше: сначала сверка, запись только после подтверждения.</p>
         </div>
         <div className="mon-imp__actions">
           <input ref={input} type="file" accept=".xlsx" hidden onChange={e => pick(e.target.files?.[0])} />
-          <button type="button" className="mon-btn mon-btn--ghost" disabled={busy} onClick={() => input.current?.click()}>Загрузить файл Excel</button>
+          {/* Загрузка файла перенесена в «Сверка и загрузка составов с даты» (Ира, 11.12): здесь только действующая загрузка 16.10 и возврат к Пульсу. */}
           {active ? <button type="button" className="mon-link mon-link--muted" disabled={busy} onClick={() => setConfirm('cancel')}>Вернуть составы из Пульса</button> : null}
         </div>
       </div>

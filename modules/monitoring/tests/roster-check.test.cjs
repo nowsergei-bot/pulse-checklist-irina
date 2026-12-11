@@ -96,15 +96,15 @@ test('сверка составов с файлом', { skip: !url && 'нет MO
     ['5', 'AA', 'основная', 'Учитель П.Т., Foreign Teacher', 'Ученик Три', '', '', ''],
     ['5', 'AA', 'основная', 'Учитель П.Т., Foreign Teacher', 'Ученик Близнец', '5А', '', ''],
     ['5', 'AA', 'основная', 'Учитель П.Т., Foreign Teacher', 'Ученик Тринадцать', '', '', ''],
-    ['5', 'AB', 'основная', 'Педагог Т.Т.', 'Ученик Два Тестович', '', '', ''],
-    ['5', 'AB', 'основная', 'Педагог Т.Т.', 'Ученица Вера', '5Б', 'опечатка: «Враа»', 'Ученица Враа'],
-    ['5', 'AB', 'основная', 'Педагог Т.Т.', 'Ученик Близнец', '', '', ''],
-    ['5', 'AB', 'основная', 'Педагог Т.Т.', 'Однофамилец', '', 'только фамилия', ''],
-    ['5', 'AB', 'основная', 'Педагог Т.Т.', 'Ученик Дeсять', '', '', ''],
-    ['5', 'AB', 'основная', 'Педагог Т.Т.', 'Ученик Тpидцать', '', '', ''],
+    ['5', 'AB', 'основная', 'Учитель П.Т./ Foreign Teacher', 'Ученик Два Тестович', '', '', ''],
+    ['5', 'AB', 'основная', 'Учитель П.Т./ Foreign Teacher', 'Ученица Вера', '5Б', 'опечатка: «Враа»', 'Ученица Враа'],
+    ['5', 'AB', 'основная', 'Учитель П.Т./ Foreign Teacher', 'Ученик Близнец', '', '', ''],
+    ['5', 'AB', 'основная', 'Учитель П.Т./ Foreign Teacher', 'Однофамилец', '', 'только фамилия', ''],
+    ['5', 'AB', 'основная', 'Учитель П.Т./ Foreign Teacher', 'Ученик Дeсять', '', '', ''],
+    ['5', 'AB', 'основная', 'Учитель П.Т./ Foreign Teacher', 'Ученик Тpидцать', '', '', ''],
     ['5', 'IA', 'ЦГ', 'Учительница В.Т.', 'Ученик Пять', '', '', ''],
     ['5', 'IA', 'ЦГ', 'Учительница В.Т.', 'Ученик Один Тестович', '', '', ''],
-    ['5', 'IB', 'ЦГ', 'Учитель П.B.', 'Ученик Шесть', '', '', ''],
+    ['5', 'IB', 'ЦГ', 'Учитель П.T.', 'Ученик Шесть', '', '', ''],
     ['5', 'ZZ', 'основная', 'Никто Н.Н.', 'Ученик Шесть', '', '', ''],
   ];
 
@@ -128,8 +128,8 @@ test('сверка составов с файлом', { skip: !url && 'нет MO
     ]);
     // Ученик 13 переводится только с будущей даты: сегодня он ещё в 5 AA и остаётся там по файлу.
     assert.ok(rep.groups[0].come_list.every(c => c.full_name !== 'Ученик Тринадцать Тестович'));
-    // Учитель 5 AB в Пульсе другой.
-    assert.deepEqual(rep.groups.map(g => g.teacher_differs), [false, false, false, false]);
+    // Учитель 5 AB по файлу другой.
+    assert.deepEqual(rep.groups.map(g => g.teacher_differs), [false, true, false, false]);
     // Не найден: показаны похожие имена, сначала из той же параллели.
     assert.deepEqual(rep.not_found.map(n => [n.name, n.near.length > 0]), [['Ученик Тридцать', true]]);
     assert.deepEqual(rep.ambiguous.map(a => [a.name, a.candidates.map(c => c.full_name)]), [['Однофамилец', ['Однофамилец Анна', 'Однофамилец Борис']]]);
@@ -168,6 +168,10 @@ test('сверка составов с файлом', { skip: !url && 'нет MO
     assert.deepEqual(rep.module2.map(m => [m.full_name, m.work, m.entered_in, m.scores, m.to, m.movable]), [['Ученик Два Тестович', 'Модуль 2', '5 AA', 2, ['5 AB'], true]]);
     assert.deepEqual(rep.module2_by_group, [{ group: '5 AA', students: 1 }]);
     assert.equal(rep.summary.module2_movers, 1);
+    // Учителя: в 5 AB по файлу другой учитель, иностранный коллега не учитывается; остальные совпадают.
+    assert.deepEqual(rep.teachers.filter(x => x.status !== 'same').map(x => [x.title, x.status, x.file_teachers.map(f => f.full_name), x.now]),
+      [['5 AB', 'differs', ['Учитель Первый Тестович'], ['Педагог Третий Тестович']]]);
+    assert.equal(rep.summary.teachers_same, 3);
     const after = (await one('SELECT (SELECT count(*) FROM monitoring.roster_imports) + (SELECT count(*) FROM monitoring.roster_overrides) AS n')).n;
     assert.equal(after, before);
   });
@@ -199,7 +203,8 @@ test('сверка составов с файлом', { skip: !url && 'нет MO
     const today = (await one('SELECT current_date::text AS d')).d;
     const r = await post('/rosters/check/apply', { rows, decisions, token: rep.token, from_date: today });
     assert.equal(r.status, 200);
-    assert.deepEqual([r.body.groups, r.body.scores_moved, r.body.moved_students], [4, 2, 1]);
+    assert.deepEqual([r.body.groups, r.body.scores_moved, r.body.moved_students, r.body.teacher_groups], [4, 2, 1, 1]);
+    assert.deepEqual((await db.query('SELECT group_id, user_id, source FROM monitoring.group_teacher_assignments ORDER BY 1, 2')).rows, [{ group_id: 2, user_id: 101, source: 'file' }]);
     assert.equal((await one('SELECT scores_moved FROM monitoring.roster_loads ORDER BY id DESC LIMIT 1')).scores_moved, 2);
     // Модуль 2 (без даты, то есть сегодня) по новым составам; Модуль 1 по прежним.
     assert.deepEqual(await ids(1, work), [1, 3, 7, 13]);

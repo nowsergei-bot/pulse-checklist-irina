@@ -9,6 +9,7 @@
 const crypto = require('node:crypto');
 const { normName, shortName, normCode, groupResolver, groupTitle, currentGroups, authorName } = require('./roster-import.cjs');
 const { TEACHER_GROUPS_SQL, rosterAtSql } = require('./lib/groups.cjs');
+const groupTeachers = require('./group-teachers.cjs');
 
 const MAX_ROWS = 5000;
 const bad = (message) => ({ status: 400, body: { error: 'bad_request', message } });
@@ -119,11 +120,11 @@ async function load(db) {
      GROUP BY s.student_id, s.group_id, s.work_id`,
     [works.map(w => w.id)],
   )).rows.map(r => ({ student_id: Number(r.student_id), group_id: Number(r.group_id), work_id: Number(r.work_id), scores: r.scores }));
-  return { groups, students, roster, teachers, works, module2, classes: await studentClasses(db) };
+  return { groups, students, roster, teachers, works, module2, classes: await studentClasses(db), teacherData: await groupTeachers.load(db) };
 }
 
 function check(rows, data, chosen = {}) {
-  const { groups, students, roster, teachers, works, module2, classes } = data;
+  const { groups, students, roster, teachers, works, module2, classes, teacherData } = data;
   const groupById = new Map(groups.map(g => [g.id, g]));
   const title = (id) => (groupById.has(id) ? groupTitle(groupById.get(id)) : 'группа не текущая');
   const nameOf = new Map(students.map(s => [s.id, s.full_name]));
@@ -407,11 +408,25 @@ function check(rows, data, chosen = {}) {
   const m2ByGroup = new Map();
   for (const r of m2) m2ByGroup.set(r.entered_in, (m2ByGroup.get(r.entered_in) || 0) + 1);
 
+  // Учителя групп: столбец «Учитель» файла против назначений модуля (назначение в модуле, иначе Пульс).
+  // Иностранные коллеги не назначаются. Меняются только группы, где все русские учителя файла найдены однозначно.
+  const teacherRows = [...fileGroups.values()].filter(fg => fg.group).map(fg => ({ parallel: fg.parallel, group: fg.code, text: fg.teacher, group_id: fg.group.id }));
+  const teacherReport = groupTeachers.match(teacherRows, teacherData);
+  const fileLabel = new Map([...fileGroups.values()].filter(fg => fg.group).map(fg => [fg.group.id, fg.label]));
+  const nowTeachers = (groupId) => teacherNames(groupId);
+  const teacherChanges = teacherReport.groups.map(g => ({
+    group_id: g.group_id, file: fileLabel.get(g.group_id) || g.title, title: g.title, status: g.status,
+    file_teachers: g.entries.map(e => ({ text: e.text, status: e.status, full_name: e.user ? e.user.full_name : null, no_role: Boolean(e.user && e.user.no_role), candidates: e.candidates.map(c => c.full_name) })),
+    now: nowTeachers(g.group_id),
+    want: g.entries.every(e => e.user) ? [...new Set(g.entries.map(e => e.user.id))] : null,
+  }));
+  const teacherPlan = teacherChanges.filter(g => g.status === 'differs' && g.want).map(g => [g.group_id, g.want.sort((a, b) => a - b)]);
+
   const pending = decisions.filter(d => d.value === null).length;
   const pairs = [...groupRows.entries()].map(([g, gr]) => [g, [...gr.ids].sort((a, b) => a - b)]).sort((a, b) => a[0] - b[0]);
   const movable = m2.filter(r => r.movable).map(r => [r.key, r.from_group, r.to_group, r.scores]);
   const snapshot = [...rosterOf.entries()].map(([g, ids]) => [g, [...ids].sort((a, b) => a - b)]).sort((a, b) => a[0] - b[0]);
-  const token = crypto.createHash('sha256').update(JSON.stringify([pairs, movable, snapshot, decisions.map(d => [d.key, d.value])])).digest('hex').slice(0, 32);
+  const token = crypto.createHash('sha256').update(JSON.stringify([pairs, movable, snapshot, decisions.map(d => [d.key, d.value]), teacherPlan])).digest('hex').slice(0, 32);
 
   const summary = {
     rows: rows.length,
@@ -433,6 +448,9 @@ function check(rows, data, chosen = {}) {
     module2_works: works.length,
     module2_movers: new Set(m2.map(r => r.student_id)).size,
     module2_rows: m2.length,
+    teachers_same: teacherChanges.filter(g => g.status === 'same').length,
+    teachers_change: teacherPlan.length,
+    teachers_problem: teacherChanges.filter(g => g.status === 'not_found' || g.status === 'ambiguous').length,
   };
   return {
     report: {
@@ -456,7 +474,9 @@ function check(rows, data, chosen = {}) {
       module2: m2.sort(byRu('full_name')),
       module2_by_group: [...m2ByGroup.entries()].map(([group, students_]) => ({ group, students: students_ })).sort(byRu('group')),
       module2_works: works.map(w => ({ id: w.id, title: w.title, parallel: w.parallel, held_on: w.held_on })),
+      teachers: teacherChanges.map(({ want, ...rest }) => rest),
     },
+    teacherPlan,
     pairs,
     snapshot,
     movable: m2.filter(r => r.movable),
@@ -550,7 +570,16 @@ async function apply(db, user, userId, data) {
       moves.reduce((n, m) => n + m.scores, 0)],
   );
   const row = r.rows[0];
-  return { status: 200, body: { done: true, id: row.id, groups: row.groups, students: row.students, scores_moved: row.scores, moved_students: row.moved_students } };
+  // Учителя групп из файла: после записи составов, теми же правилами, что «Учителя групп из файла».
+  let teachers = { added: 0, changed: 0, removed: 0 };
+  if (result.teacherPlan.length) {
+    const want = result.teacherPlan.flatMap(([g, ids]) => ids.map(id => [g, id, 'file']));
+    teachers = await groupTeachers.writeGroups(db, user, userId, result.teacherPlan.map(p => p[0]), want, 'file');
+  }
+  return {
+    status: 200,
+    body: { done: true, id: row.id, groups: row.groups, students: row.students, scores_moved: row.scores, moved_students: row.moved_students, teacher_groups: result.teacherPlan.length, teachers },
+  };
 }
 
 // Отмена загрузки: составы снова прежние, перенесённые баллы возвращаются в прежнюю группу (если их с тех пор не меняли).
