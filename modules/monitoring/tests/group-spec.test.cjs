@@ -161,7 +161,8 @@ test('своя спецификация группы в базе', { skip: !url 
     assert.deepEqual(g2.own_spec, { title: 'Модуль 1, 11 Х', max_points: 54 });
     // 90, 74, 46, 100, 50: средний процент 72.
     assert.deepEqual([par.avg_percent, par.avg_total, par.mixed_max, par.complete], [72, null, [50, 54], 5]);
-    assert.deepEqual(par.marks, { 5: 2, 4: 1, 3: 1, 2: 1 });
+    // 74 % теперь «3» («4» от 75 %).
+    assert.deepEqual(par.marks, { 5: 2, 4: 0, 3: 2, 2: 1 });
     // Listening базовый: (10 + 8 + 5) из 30 и (12 + 6) из 24 → 41 / 54.
     assert.equal(par.sections['Listening|basic'], 75.9);
     assert.equal(g2.sections['Listening|basic'], 75);

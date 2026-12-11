@@ -1,12 +1,12 @@
 // Сравнение прежнего и нового правила щадящего режима: отметки по каждому правилу и сводка переходов.
-// Прежнее (19–20.10.2026): щадящие пороги 90 / 75 / 45. Новое: режим не влияет, обычная шкала 90 / 74 / 50.
+// Прежнее (19–20.10.2026): щадящие пороги 90 / 75 / 45. Новое: режим не влияет, обычная шкала (сейчас 90 / 75 / 50).
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { ruleMarks, compareRules } = require('../server/gentle-compare.cjs');
 
 const scale = [
   { mark: '5', min_percent: 90 },
-  { mark: '4', min_percent: 74 },
+  { mark: '4', min_percent: 75 },
   { mark: '3', min_percent: 50 },
   { mark: '2', min_percent: 0 },
 ];
@@ -25,7 +25,7 @@ test('отметки по прежнему и новому правилу, ра�
     [24, '3', '2'], // 48 %
     [25, '3', '3'], // 50 %
     [36, '3', '3'], // 72 %
-    [37, '3', '4'], // 74 %: «4» от 74 %
+    [37, '3', '3'], // 74 %: «4» от 75 %
     [38, '4', '4'], // 76 %
     [45, '5', '5'], // 90 %
   ];
@@ -40,5 +40,6 @@ test('не в щадящем режиме или работа не полная:
 test('сводка: изменилось, выше, ниже, переходы', () => {
   const rows = [23, 24, 25, 37, 45].map(total => ruleMarks(pupil(total), tasks, 50, scale));
   rows.push({ rule_old: null, rule_new: null });
-  assert.deepEqual(compareRules(rows), { compared: 5, changed: 3, higher: 1, lower: 2, moves: { '3→2': 2, '3→4': 1 } });
+  // При «4» от 75 % новое правило не выше прежнего: 74 % «3» по обоим.
+  assert.deepEqual(compareRules(rows), { compared: 5, changed: 2, higher: 0, lower: 2, moves: { '3→2': 2 } });
 });

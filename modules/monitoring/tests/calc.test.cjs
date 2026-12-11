@@ -2,10 +2,10 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { GENTLE_CHANGES_MARK, GENTLE_SCALE, percentOf, markFor, studentResult } = require('../server/lib/calc.cjs');
 
-// Шкала по Положению о системе оценивания (миграции 004 и 010): «4» от 74 %.
+// Шкала по Положению о системе оценивания (миграции 004, 010 и 019): «4» от 75 %.
 const scale = [
   { mark: '5', min_percent: 90 },
-  { mark: '4', min_percent: 74 },
+  { mark: '4', min_percent: 75 },
   { mark: '3', min_percent: 50 },
   { mark: '2', min_percent: 0 },
 ];
@@ -40,10 +40,10 @@ test('процент округляется до целого, половина 
   assert.deepEqual([single(37, 41).percent, single(37, 41).mark], [90, '5']);
   // 30 из 40 = 75 % -> «4».
   assert.deepEqual([single(30, 40).percent, single(30, 40).mark], [75, '4']);
-  // Граница «4»: 73,5 % (147 из 200) -> 74 % -> «4»; 74,4 % -> 74 % -> «4»; 73,4 % -> 73 % -> «3».
-  assert.deepEqual([single(147, 200).percent, single(147, 200).mark], [74, '4']);
-  assert.deepEqual([single(372, 500).percent, single(372, 500).mark], [74, '4']);
-  assert.deepEqual([single(367, 500).percent, single(367, 500).mark], [73, '3']);
+  // Граница «4»: 74,5 % (149 из 200) -> 75 % -> «4»; 74,4 % -> 74 % -> «3»; 73,5 % -> 74 % -> «3».
+  assert.deepEqual([single(149, 200).percent, single(149, 200).mark], [75, '4']);
+  assert.deepEqual([single(372, 500).percent, single(372, 500).mark], [74, '3']);
+  assert.deepEqual([single(147, 200).percent, single(147, 200).mark], [74, '3']);
   // Границы «5» и «3»: 89,5 % -> 90 %, 49,5 % -> 50 %, 49,4 % -> 49 %.
   assert.equal(markFor(percentOf(179, 200), scale), '5');
   assert.equal(markFor(percentOf(99, 200), scale), '3');
@@ -82,8 +82,11 @@ function anyMax(total, maxPoints, gentle, extra = {}) {
 }
 const view = (r) => [r.percent, r.mark];
 
-test('новая шкала, примеры из задания на 50 баллов', () => {
-  assert.deepEqual(view(anyMax(37, 50, false)), [74, '4']);
+test('шкала по Положению, примеры из задания 11.12 на 50 баллов (с половинами баллов)', () => {
+  assert.deepEqual(view(anyMax(37, 50, false)), [74, '3']);
+  assert.deepEqual(view(anyMax(37.5, 50, false)), [75, '4']);
+  assert.deepEqual(view(anyMax(38, 50, false)), [76, '4']);
+  assert.deepEqual(view(anyMax(44.5, 50, false)), [89, '4']);
   assert.deepEqual(view(anyMax(36, 50, false)), [72, '3']);
   assert.deepEqual(view(anyMax(45, 50, false)), [90, '5']);
   assert.deepEqual(view(anyMax(25, 50, false)), [50, '3']);
@@ -91,16 +94,18 @@ test('новая шкала, примеры из задания на 50 балл
 });
 
 test('работы на 43 и 38 баллов: процент от своего максимума, округление до целого', () => {
-  // 32/43 = 74,4 % -> 74 % -> «4»; 31/43 = 72,1 % -> 72 % -> «3».
-  assert.deepEqual(view(anyMax(32, 43, false)), [74, '4']);
+  // 32/43 = 74,4 % -> 74 % -> «3»; 33/43 = 76,7 % -> 77 % -> «4»; 31/43 = 72,1 % -> 72 % -> «3».
+  assert.deepEqual(view(anyMax(32, 43, false)), [74, '3']);
+  assert.deepEqual(view(anyMax(33, 43, false)), [77, '4']);
   assert.deepEqual(view(anyMax(31, 43, false)), [72, '3']);
-  // 28/38 = 73,68 % -> 74 % -> «4» (без округления было бы ниже 74). 27/38 = 71,05 % -> 71 % -> «3».
-  assert.deepEqual(view(anyMax(28, 38, false)), [74, '4']);
+  // 28/38 = 73,68 % -> 74 % -> «3». 28,5/38 = 75 % -> «4». 27/38 = 71,05 % -> 71 % -> «3».
+  assert.deepEqual(view(anyMax(28, 38, false)), [74, '3']);
+  assert.deepEqual(view(anyMax(28.5, 38, false)), [75, '4']);
   assert.deepEqual(view(anyMax(27, 38, false)), [71, '3']);
 });
 
-test('границы обычной шкалы: 49/50, 73/74, 89/90', () => {
-  const cases = [[49, '2'], [50, '3'], [73, '3'], [74, '4'], [89, '4'], [90, '5'], [0, '2'], [100, '5']];
+test('границы обычной шкалы: 49/50, 74/75, 89/90', () => {
+  const cases = [[49, '2'], [50, '3'], [74, '3'], [75, '4'], [89, '4'], [90, '5'], [0, '2'], [100, '5']];
   for (const [percent, mark] of cases) assert.deepEqual(view(anyMax(percent, 100, false)), [percent, mark], `${percent} %`);
 });
 
@@ -114,9 +119,9 @@ test('щадящий режим на отметку не влияет: та же
       assert.equal(on.gentle, true);
     }
   }
-  // 23/50 = 46 %: «2» и в группе с режимом; 37/50 = 74 %: «4» в обеих.
+  // 23/50 = 46 %: «2» и в группе с режимом; 37/50 = 74 %: «3» в обеих.
   assert.deepEqual(view(anyMax(23, 50, true)), [46, '2']);
-  assert.deepEqual(view(anyMax(37, 50, true)), [74, '4']);
+  assert.deepEqual(view(anyMax(37, 50, true)), [74, '3']);
 });
 
 test('прежние щадящие пороги хранятся для сравнения и включаются одной настройкой', () => {

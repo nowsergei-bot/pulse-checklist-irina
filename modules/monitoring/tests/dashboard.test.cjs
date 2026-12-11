@@ -124,7 +124,7 @@ test('дашборд в базе', { skip: !url && 'нет MONITORING_TEST_DATAB
       await db.query('INSERT INTO monitoring.task_scores (work_id, task_id, student_id, group_id, score, updated_by) VALUES ($1, $2, $3, $4, $5, 1)', [w, list[i], student, group, s]);
     }
   };
-  // 9 А: 45 баллов (90 %, «5»), 37 (74 %, «4»), 23 (46 %, «2»), ученик 4 отсутствовал.
+  // 9 А: 45 баллов (90 %, «5»), 37 (74 %, «3»: «4» от 75 %), 23 (46 %, «2»), ученик 4 отсутствовал.
   await put(w9, 1, 1, [10, 10, 15, 10]);
   await put(w9, 2, 1, [8, 7, 10, 12]);
   await put(w9, 3, 1, [5, 5, 5, 8]);
@@ -161,18 +161,18 @@ test('дашборд в базе', { skip: !url && 'нет MONITORING_TEST_DATAB
 
   await t.test('плитки по школе: отсутствовавшие не учитываются, школа не среднее средних', async () => {
     const s = (await dash({ work: 'Модуль 1' })).school;
-    // Полные: 90, 74, 46, 100, 100, 92 → 83,67 → 84; отметки 5, 4, 2, 5, 5, 5 → 4,33; ожидалось 9 − 1 отсутствовавший = 8.
-    assert.deepEqual([s.n, s.m, s.entered, s.avg_percent, s.avg_mark, s.quality, s.success], [6, 8, 75, 84, 4.33, 83, 83]);
+    // Полные: 90, 74, 46, 100, 100, 92 → 83,67 → 84; отметки 5, 3, 2, 5, 5, 5 → 4,17; качество 4 из 6; ожидалось 9 − 1 отсутствовавший = 8.
+    assert.deepEqual([s.n, s.m, s.entered, s.avg_percent, s.avg_mark, s.quality, s.success], [6, 8, 75, 84, 4.17, 67, 83]);
   });
 
   await t.test('по параллелям и группам: ручной пример', async () => {
     const b = await dash({ work: 'Модуль 1' });
     const p9 = b.parallels.find(p => p.parallel === 9);
     // 90, 74, 46, 100: среднее 77,5 → 78, не (70 + 100) / 2.
-    assert.deepEqual([p9.n, p9.m, p9.avg_percent, p9.avg_mark, p9.quality, p9.success, p9.marks], [4, 6, 78, 4, 75, 75, { 5: 2, 4: 1, 3: 0, 2: 1 }]);
+    assert.deepEqual([p9.n, p9.m, p9.avg_percent, p9.avg_mark, p9.quality, p9.success, p9.marks], [4, 6, 78, 3.75, 50, 75, { 5: 2, 4: 0, 3: 1, 2: 1 }]);
     assert.deepEqual(b.parallels.map(p => p.parallel), [9, 11]);
     const g = b.groups.find(x => x.group_id === 1);
-    assert.deepEqual([g.title, g.teacher, g.n, g.m, g.avg_percent, g.avg_mark, g.twos, g.quality, g.success], ['9 А', 'Учитель 1', 3, 3, 70, 3.67, 1, 67, 67]);
+    assert.deepEqual([g.title, g.teacher, g.n, g.m, g.avg_percent, g.avg_mark, g.twos, g.quality, g.success], ['9 А', 'Учитель 1', 3, 3, 70, 3.33, 1, 33, 67]);
     const d = b.groups.find(x => x.group_id === 2);
     assert.deepEqual([d.title, d.n, d.m, d.avg_percent], ['9 Ц (ЦГ)', 1, 3, 100]);
   });
@@ -268,7 +268,7 @@ test('дашборд в базе', { skip: !url && 'нет MONITORING_TEST_DATAB
     const r = await call(105, '/dashboard/group', 'GET', { work: 'Модуль 1', group: '1' });
     assert.equal(r.status, 200);
     assert.deepEqual(r.body.students.map(s => [s.full_name, s.percent, s.mark, s.start, s.state]), [
-      ['Ученик 1', 90, '5', 60, 'полная работа'], ['Ученик 2', 74, '4', 90, 'полная работа'],
+      ['Ученик 1', 90, '5', 60, 'полная работа'], ['Ученик 2', 74, '3', 90, 'полная работа'],
       ['Ученик 3', 46, '2', 50, 'полная работа'], ['Ученик 4', null, null, null, 'отсутствовал(а)'],
     ]);
     const e = await call(105, '/dashboard/group', 'GET', { work: 'Пробный ЕГЭ 1', group: '3' });
@@ -283,7 +283,7 @@ test('дашборд в базе', { skip: !url && 'нет MONITORING_TEST_DATAB
     assert.equal(r.status, 200);
     const b = r.body;
     // 9 А: 90, 74, 46 → у 74 % было «4», стало «3». 9 Ц: 100. 11 А: 100, 92. Пробный ЕГЭ без отметки не считается.
-    assert.deepEqual([b.from, b.to, b.current_four, b.compared, b.changed], [74, 75, 74, 6, 1]);
+    assert.deepEqual([b.from, b.to, b.current_four, b.compared, b.changed], [74, 75, 75, 6, 1]);
     assert.deepEqual(b.works.map(w => [w.title, w.parallel, w.compared, w.changed]), [['Модуль 1', 9, 4, 1], ['Модуль 1', 11, 2, 0]]);
     assert.deepEqual(b.works[0].groups.map(g => [g.title, g.digital, g.compared, g.changed, g.moves]), [['9 А', false, 3, 1, { '4→3': 1 }], ['9 Ц', true, 1, 0, {}]]);
     assert.ok(!/Ученик|full_name|student/.test(JSON.stringify(b)), 'в ответе нет учеников');

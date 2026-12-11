@@ -154,7 +154,7 @@ test('аналитика для data_admin', { skip: !url && 'нет MONITORING_
     // Процент один: 100, 52, 46. Отметки по обычной шкале, отметка выше ни у кого.
     assert.deepEqual(g.gentle, { students: 4, complete: 3, raised: 0, moves: {}, avg_percent: 66 });
     assert.deepEqual(body.module.rows.find(x => x.row === '7 AA (ЦГ)').gentle, { students: 0, complete: 0, raised: 0, moves: {}, avg_percent: null });
-    // Прежнее правило (90 / 75 / 45) и новое (90 / 74 / 50): 46 % было «3», стало «2»; 52 и 100 % не меняются.
+    // Прежнее правило (90 / 75 / 45) и новое (90 / 75 / 50): 46 % было «3», стало «2»; 52 и 100 % не меняются.
     assert.deepEqual(g.rule, { compared: 3, changed: 1, higher: 0, lower: 1, moves: { '3→2': 1 } });
     assert.deepEqual(body.module.rows.find(x => x.row === '7 AA · выбыли').rule, { compared: 1, changed: 0, higher: 0, lower: 0, moves: {} });
     assert.equal(body.module.rows.find(x => x.row === '7 AA (ЦГ)').rule.compared, 0);
