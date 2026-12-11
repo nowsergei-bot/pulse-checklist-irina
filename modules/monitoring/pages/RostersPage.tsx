@@ -215,7 +215,7 @@ export default function RostersPage() {
   return (
     <div className="mon-rost">
       <p className="mon-note mon-hint">Состав берётся из Пульса или из загруженного файла. Здесь можно поправить его для модуля: в Пульсе составы не меняются. Поправки, загрузки и назначения учителей видны только администраторам данных.</p>
-      <RosterCheck />
+      <RosterCheck onLoaded={() => { reload(); reloadList(); }} />
       <RosterImport onApplied={() => { reload(); reloadList(); }} onTeachersApplied={() => setTeachersKey(k => k + 1)} />
       <GroupTeachers key={teachersKey} />
       <div className="mon-toolbar">

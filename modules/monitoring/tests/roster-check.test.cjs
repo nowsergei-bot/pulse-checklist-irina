@@ -122,7 +122,7 @@ test('сверка составов с файлом', { skip: !url && 'нет MO
     assert.deepEqual(rep.unresolved_groups.map(u => u.file), ['5 ZZ']);
     assert.deepEqual(rep.groups.map(g => [g.title, g.now, g.stay, g.come, g.leave, g.unmatched, g.total]), [
       ['5 AA', 4, 3, 1, 1, 0, 4],
-      ['5 AB', 6, 3, 1, 3, 2, 6],
+      ['5 AB', 6, 3, 1, 3, 2, 4],
       ['5 ЦГ-1 (ЦГ)', 2, 0, 1, 2, 0, 1],
       ['5 ЦГ-2 (ЦГ)', 1, 0, 2, 1, 0, 2],
     ]);
@@ -151,18 +151,86 @@ test('сверка составов с файлом', { skip: !url && 'нет MO
       ['Ученица Враа', 'найден', ['Ученица Вера Тестовна']],
       ['Однофамилец', 'несколько', ['Однофамилец Анна', 'Однофамилец Борис']],
     ]);
-    // Нет ни в одной группе файла: Однофамильцы (неоднозначны), Близнец Третьевич (6 AA нет в файле).
-    assert.deepEqual(rep.missing.map(m => m.full_name), ['Однофамилец Анна', 'Однофамилец Борис', 'Ученик Близнец Третьевич']);
-    assert.deepEqual(rep.untouched_groups.map(g => g.title), ['6 AA']);
+    // Нет ни в одной группе файла: Однофамильцы (не решено). Близнец Третьевич не выбывший: группы 6 AA нет в файле.
+    assert.deepEqual(rep.missing.map(m => m.full_name), ['Однофамилец Анна', 'Однофамилец Борис']);
+    assert.deepEqual(rep.untouched_groups.map(g => [g.title, g.students.map(x => x.full_name)]), [['6 AA', ['Ученик Близнец Третьевич']]]);
+    // Спорные строки: несколько, не найден, две группы; без решения загрузка невозможна.
+    assert.deepEqual(rep.decisions.map(d => [d.kind, d.title, d.value]), [
+      ['ambiguous', 'Однофамилец', null],
+      ['not_found', 'Ученик Тридцать (в списке: Ученик Тpидцать)', null],
+      ['two_groups', 'Ученик Один Тестович', null],
+    ]);
+    assert.equal(rep.summary.pending, 3);
     // Ученик 1 в двух группах и по файлу, и сейчас.
     assert.deepEqual(rep.two_in_file.map(m => [m.full_name, m.groups]), [['Ученик Один Тестович', ['5 AA', '5 ЦГ-2 (ЦГ)']]]);
     assert.deepEqual(rep.two_now.map(m => m.full_name), ['Ученик Один Тестович']);
     // «Модуль 2»: у ученика 2 два балла в 5 AA, по файлу он в 5 AB. Ученик 1 остаётся в 5 AA, его нет в списке.
-    assert.deepEqual(rep.module2, [{ full_name: 'Ученик Два Тестович', work: 'Модуль 2', entered_in: '5 AA', scores: 2, to: ['5 AB'] }]);
+    assert.deepEqual(rep.module2.map(m => [m.full_name, m.work, m.entered_in, m.scores, m.to, m.movable]), [['Ученик Два Тестович', 'Модуль 2', '5 AA', 2, ['5 AB'], true]]);
     assert.deepEqual(rep.module2_by_group, [{ group: '5 AA', students: 1 }]);
     assert.equal(rep.summary.module2_movers, 1);
     const after = (await one('SELECT (SELECT count(*) FROM monitoring.roster_imports) + (SELECT count(*) FROM monitoring.roster_overrides) AS n')).n;
     assert.equal(after, before);
+  });
+
+  await t.test('загрузка с даты: решения, копия, перенос баллов, отмена', async () => {
+    const admin = { id: 100, full_name: 'Администратор 1' };
+    const post = (p, body) => route({ path: p, method: 'POST', query: {}, body, user: admin, db });
+    const { groupStudents } = require('../server/lib/groups.cjs');
+    const ids = async (g, w) => (await groupStudents(db, g, w)).map(s => Number(s.id)).sort((a, b) => a - b);
+    // Прежняя работа с датой до загрузки: её составы не меняются.
+    const old = (await one(
+      "INSERT INTO monitoring.works (type_id, title, academic_year_id, parallel, spec_version_id, scale_id, status, created_by) VALUES ($1, 'Модуль 1', 1, 5, $2, $3, 'closed', 100) RETURNING id",
+      [type.id, v.id, scale.id],
+    )).id;
+    await db.query("INSERT INTO monitoring.work_parts (work_id, part_id, held_on) VALUES ($1, $2, current_date - 60)", [old, part.id]);
+    const before = { aa: await ids(1, old), ab: await ids(2, old) };
+
+    const first = (await call(admin, { rows })).body;
+    const key = (kind) => first.decisions.find(d => d.kind === kind).key;
+    const decisions = { [key('ambiguous')]: '11', [key('not_found')]: 'skip', [key('two_groups')]: 'both' };
+    let rep = (await call(admin, { rows, decisions })).body;
+    assert.equal(rep.summary.pending, 0);
+    // Без решений и со старым токеном загрузка не проходит.
+    assert.equal((await post('/rosters/check/apply', { rows, token: first.token, from_date: '2026-12-11' })).status, 400);
+    assert.equal((await post('/rosters/check/apply', { rows, decisions, token: first.token, from_date: '2026-12-11' })).status, 409);
+    assert.equal((await post('/rosters/check/apply', { rows, decisions, token: rep.token, from_date: 'x' })).status, 400);
+    assert.equal((await route({ path: '/rosters/check/apply', method: 'POST', query: {}, body: { rows, decisions, token: rep.token }, user: { id: 101 }, db })).status, 403);
+
+    const today = (await one('SELECT current_date::text AS d')).d;
+    const r = await post('/rosters/check/apply', { rows, decisions, token: rep.token, from_date: today });
+    assert.equal(r.status, 200);
+    assert.deepEqual([r.body.groups, r.body.scores_moved, r.body.moved_students], [4, 2, 1]);
+    assert.equal((await one('SELECT scores_moved FROM monitoring.roster_loads ORDER BY id DESC LIMIT 1')).scores_moved, 2);
+    // Модуль 2 (без даты, то есть сегодня) по новым составам; Модуль 1 по прежним.
+    assert.deepEqual(await ids(1, work), [1, 3, 7, 13]);
+    assert.deepEqual(await ids(2, work), [2, 4, 8, 10, 11]);
+    assert.deepEqual(await ids(1, old), before.aa);
+    assert.deepEqual(await ids(2, old), before.ab);
+    // Баллы ученика 2 теперь в 5 AB, в истории пометка.
+    assert.deepEqual((await db.query('SELECT DISTINCT group_id FROM monitoring.task_scores WHERE work_id = $1 AND student_id = 2', [work])).rows.map(x => x.group_id), [2]);
+    assert.equal((await one("SELECT count(*)::int AS n FROM monitoring.score_history WHERE note = 'перенесено при смене состава'")).n, 2);
+    // Копия составов всех текущих групп сохранена.
+    assert.equal((await one('SELECT count(*)::int AS n FROM monitoring.roster_load_snapshot')).n, 14);
+    // Повторная сверка: те же составы, переходов нет.
+    rep = (await call(admin, { rows, decisions })).body;
+    assert.equal(rep.summary.come, 0);
+
+    // Отмена: составы прежние, баллы вернулись.
+    const load = (await route({ path: '/rosters/loads', method: 'GET', query: {}, user: admin, db })).body.loads[0];
+    const c = await post(`/rosters/loads/${load.id}/cancel`, {});
+    assert.equal(c.status, 200);
+    assert.equal(c.body.scores_returned, 2);
+    assert.deepEqual(await ids(1, work), [1, 2, 7, 13]);
+    assert.deepEqual((await db.query('SELECT DISTINCT group_id FROM monitoring.task_scores WHERE work_id = $1 AND student_id = 2', [work])).rows.map(x => x.group_id), [1]);
+    assert.equal((await post(`/rosters/loads/${load.id}/cancel`, {})).status, 409);
+
+    // Галочка снята: баллы остаются в старой группе.
+    rep = (await call(admin, { rows, decisions })).body;
+    const r2 = await post('/rosters/check/apply', { rows, decisions, token: rep.token, from_date: today, keep_scores: [rep.module2[0].key] });
+    assert.equal(r2.body.scores_moved, 0);
+    assert.deepEqual((await db.query('SELECT DISTINCT group_id FROM monitoring.task_scores WHERE work_id = $1 AND student_id = 2', [work])).rows.map(x => x.group_id), [1]);
+    // Ученик 2 в Модуле 2 теперь в 5 AB, а его баллы в 5 AA: в 5 AA он виден как выбывший, в 5 AB без баллов.
+    assert.ok((await ids(2, work)).includes(2));
   });
 
   await t.test('пустой файл и неверные строки', async () => {

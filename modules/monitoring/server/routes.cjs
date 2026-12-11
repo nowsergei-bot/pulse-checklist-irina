@@ -103,6 +103,7 @@ module.exports = async function route({ path, method, query, body, user, db, fil
     if (method === 'GET') {
       if (path === '/rosters') return rosters.listGroups(db);
       if (path === '/rosters/import') return rosterImport.status(db);
+      if (path === '/rosters/loads') return rosterCheck.status(db);
       if (path === '/rosters/teachers') return groupTeachers.list(db);
       if (path === '/rosters/search') return rosters.search(db, query && query.q);
       const g = path.match(/^\/rosters\/(\d+)$/);
@@ -115,6 +116,10 @@ module.exports = async function route({ path, method, query, body, user, db, fil
     // Составы групп из файла: пробный прогон без записи, применение, возврат к Пульсу.
     // Сверка файла с текущими составами модуля на сегодня: только чтение.
     if (path === '/rosters/check') return rosterCheck.run(db, data);
+    // Новые составы с даты по файлу (после сверки и решений) и отмена такой загрузки.
+    if (path === '/rosters/check/apply') return rosterCheck.apply(db, user, userId, data);
+    const lc = path.match(/^\/rosters\/loads\/(\d+)\/cancel$/);
+    if (lc) return rosterCheck.cancel(db, user, userId, Number(lc[1]));
     if (path === '/rosters/import/preview') return rosterImport.preview(db, data);
     if (path === '/rosters/import/apply') return rosterImport.apply(db, user, userId, data);
     if (path === '/rosters/import/cancel') return rosterImport.cancel(db, user, userId);

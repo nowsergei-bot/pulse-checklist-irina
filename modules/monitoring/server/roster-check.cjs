@@ -1,14 +1,18 @@
-// Сверка составов групп с файлом без записи: только data_admin, права проверяет routes.cjs.
+// Сверка составов групп с файлом и загрузка новых составов с даты: только data_admin, права проверяет routes.cjs.
 // Файл читается в браузере; сюда приходят строки листа «Составы»:
 // [параллель, группа, тип (основная или ЦГ), учитель, ученик для сопоставления, класс, «Проверить», ученик как в списке].
-// Сравнение идёт с текущими составами мониторинга на сегодня: загрузка из файла или Пульс, поверх поправки модуля.
-// Ничего не записывается; строки файла не пишутся в логи и не хранятся.
+// Сверка сравнивает с составами модуля на сегодня и ничего не записывает. Спорные строки (не найден, несколько,
+// две группы) решает администратор: решения приходят вместе со строками, отчёт пересчитывается с ними.
+// Загрузка (monitoring.roster_loads) действует с выбранной даты и только для групп из файла; перед записью
+// сохраняется копия составов всех групп. Строки файла не пишутся в логи и не хранятся.
 
-const { normName, shortName, normCode, groupResolver, groupTitle, currentGroups } = require('./roster-import.cjs');
-const { TEACHER_GROUPS_SQL } = require('./lib/groups.cjs');
+const crypto = require('node:crypto');
+const { normName, shortName, normCode, groupResolver, groupTitle, currentGroups, authorName } = require('./roster-import.cjs');
+const { TEACHER_GROUPS_SQL, rosterAtSql } = require('./lib/groups.cjs');
 
 const MAX_ROWS = 5000;
 const bad = (message) => ({ status: 400, body: { error: 'bad_request', message } });
+const conflict = (message) => ({ status: 409, body: { error: 'conflict', message } });
 
 // Латинские буквы, похожие на кириллицу, в именах учителей («Миллер Н.B.»).
 const LATIN_TO_CYR = { a: 'а', b: 'в', c: 'с', e: 'е', h: 'н', k: 'к', m: 'м', o: 'о', p: 'р', t: 'т', x: 'х', y: 'у' };
@@ -87,27 +91,12 @@ async function load(db) {
   const students = (await db.query(
     'SELECT DISTINCT ON (id) id, full_name FROM pulse_read.students WHERE full_name IS NOT NULL ORDER BY id, full_name',
   )).rows.map(s => ({ id: Number(s.id), full_name: s.full_name }));
-  // Состав каждой текущей группы на сегодня, как его видит модуль: основной состав (файл или Пульс)
-  // без исключённых поправками и с добавленными; «Перевод с даты» учитывается, если дата не позже сегодняшней.
-  const roster = (await db.query(
-    `WITH cur AS (
-       SELECT g.id FROM pulse_read.groups g JOIN pulse_read.academic_years y ON y.id = g.academic_year_id
-       WHERE y.is_current AND g.archived_at IS NULL
-     ), imp AS (
-       SELECT ig.group_id FROM monitoring.roster_import_groups ig JOIN monitoring.roster_imports i ON i.id = ig.import_id AND i.active
-     ), base AS (
-       SELECT im.group_id, im.student_id FROM monitoring.roster_import_members im JOIN monitoring.roster_imports i ON i.id = im.import_id AND i.active
-       UNION
-       SELECT gm.group_id, gm.student_id FROM pulse_read.group_memberships gm WHERE gm.group_id NOT IN (SELECT group_id FROM imp)
-     ), o AS (
-       SELECT group_id, student_id, action FROM monitoring.roster_overrides
-       WHERE cancelled_at IS NULL AND (kind = 'fix' OR from_date <= current_date)
-     ), ids AS (
-       (SELECT group_id, student_id FROM base EXCEPT SELECT group_id, student_id FROM o WHERE action = 'remove')
-       UNION SELECT group_id, student_id FROM o WHERE action = 'add'
-     )
-     SELECT DISTINCT ids.group_id, ids.student_id FROM ids JOIN cur ON cur.id = ids.group_id`,
-  )).rows.map(r => ({ group_id: Number(r.group_id), student_id: Number(r.student_id) }));
+  // Состав каждой текущей группы на сегодня, как его видит модуль (загрузки с даты, файл или Пульс, поправки).
+  const roster = [];
+  for (const g of groups) {
+    const r = await db.query(`SELECT DISTINCT student_id FROM ${rosterAtSql('$1', 'current_date')} x`, [g.id]);
+    for (const row of r.rows) roster.push({ group_id: g.id, student_id: Number(row.student_id) });
+  }
   const teachers = (await db.query(
     `SELECT DISTINCT tg.group_id, u.full_name FROM ${TEACHER_GROUPS_SQL} tg JOIN pulse_read.users u ON u.id = tg.user_id
      WHERE u.full_name IS NOT NULL
@@ -115,22 +104,28 @@ async function load(db) {
      SELECT DISTINCT gt.group_id, t.full_name FROM pulse_read.group_teachers gt JOIN pulse_read.english_teachers t ON t.id = gt.teacher_id
      WHERE t.full_name IS NOT NULL AND t.archived_at IS NULL`,
   )).rows.map(r => ({ group_id: Number(r.group_id), full_name: r.full_name }));
-  // Баллы «Модуля 2» текущего учебного года: по ученику и группе, где внесены.
+  // Работы «Модуль 2» текущего учебного года: дата, группы работы и версия спецификации каждой группы.
+  const works = (await db.query(
+    `SELECT w.id, w.title, w.parallel, (SELECT min(held_on) FROM monitoring.work_parts p WHERE p.work_id = w.id)::text AS held_on,
+            coalesce((SELECT json_agg(json_build_object('group_id', wg.group_id, 'version', monitoring.group_spec_version(w.id, wg.group_id)))
+                      FROM monitoring.work_groups wg WHERE wg.work_id = w.id), '[]') AS groups
+     FROM monitoring.works w JOIN pulse_read.academic_years y ON y.id = w.academic_year_id AND y.is_current
+     WHERE NOT w.is_test AND w.title ~* '^\\s*модуль\\s*2(\\D|$)'
+     ORDER BY w.parallel, w.id`,
+  )).rows.map(w => ({ id: Number(w.id), title: w.title, parallel: w.parallel, held_on: w.held_on, groups: w.groups.map(g => ({ group_id: Number(g.group_id), version: Number(g.version) })) }));
   const module2 = (await db.query(
-    `SELECT s.student_id, s.group_id, w.id AS work_id, w.title, count(*)::int AS scores
-     FROM monitoring.task_scores s
-     JOIN monitoring.works w ON w.id = s.work_id
-     JOIN pulse_read.academic_years y ON y.id = w.academic_year_id AND y.is_current
-     WHERE s.score IS NOT NULL AND NOT w.is_test AND w.title ~* '^\\s*модуль\\s*2(\\D|$)'
-     GROUP BY s.student_id, s.group_id, w.id, w.title`,
-  )).rows.map(r => ({ student_id: Number(r.student_id), group_id: Number(r.group_id), work_id: Number(r.work_id), title: r.title, scores: r.scores }));
-  return { groups, students, roster, teachers, module2, classes: await studentClasses(db) };
+    `SELECT s.student_id, s.group_id, s.work_id, count(*)::int AS scores
+     FROM monitoring.task_scores s WHERE s.score IS NOT NULL AND s.work_id = ANY($1::int[])
+     GROUP BY s.student_id, s.group_id, s.work_id`,
+    [works.map(w => w.id)],
+  )).rows.map(r => ({ student_id: Number(r.student_id), group_id: Number(r.group_id), work_id: Number(r.work_id), scores: r.scores }));
+  return { groups, students, roster, teachers, works, module2, classes: await studentClasses(db) };
 }
 
-function check(rows, data) {
-  const { groups, students, roster, teachers, module2, classes } = data;
+function check(rows, data, chosen = {}) {
+  const { groups, students, roster, teachers, works, module2, classes } = data;
   const groupById = new Map(groups.map(g => [g.id, g]));
-  const title = (id) => groupTitle(groupById.get(id));
+  const title = (id) => (groupById.has(id) ? groupTitle(groupById.get(id)) : 'группа не текущая');
   const nameOf = new Map(students.map(s => [s.id, s.full_name]));
   const classOf = (id) => classes.get(id) || '';
 
@@ -226,7 +221,8 @@ function check(rows, data) {
     }
     return list;
   };
-  const candidate = (id) => ({ full_name: nameOf.get(id), cls: classOf(id), groups: currentTitles(id) });
+  const candidate = (id) => ({ id, full_name: nameOf.get(id), cls: classOf(id), groups: currentTitles(id) });
+  const candText = (c) => `${c.full_name}${c.cls ? `, ${c.cls}` : ''} · ${c.groups.length ? c.groups.join(', ') : 'нет в составах'}`;
   // Ближайшие похожие имена: сначала ученики той же параллели, расстояние по фамилии и имени не больше 3.
   const near = (row) => {
     const key = shortName(normName(row.name)) || normName(row.name);
@@ -239,6 +235,16 @@ function check(rows, data) {
       .map(x => candidate(x.id));
   };
 
+  // Решения по спорным строкам: значение из присланных, иначе по умолчанию (ученик, который уже в этой группе).
+  const decisions = [];
+  const decide = (item) => {
+    const allowed = new Set(item.options.map(o => o.value));
+    const sent = Object.prototype.hasOwnProperty.call(chosen, item.key) ? String(chosen[item.key]) : null;
+    const value = sent !== null && allowed.has(sent) ? sent : item.default;
+    decisions.push({ ...item, value });
+    return value;
+  };
+
   const notFound = [];
   const ambiguous = [];
   const checks = [];
@@ -246,6 +252,10 @@ function check(rows, data) {
   const placed = new Map();
   const rowsUnknownGroup = [];
   const groupRows = new Map();
+  const place = (id, groupId) => {
+    if (!placed.has(id)) placed.set(id, []);
+    if (!placed.get(id).includes(groupId)) placed.get(id).push(groupId);
+  };
   for (const fg of fileGroups.values()) {
     for (const row of fg.rows) {
       const norm = normName(row.name);
@@ -256,8 +266,9 @@ function check(rows, data) {
       const list = narrow(ids, { ...row, surnameOnly: how === 'surname' }, fg.group);
       const result = { name: row.name, listed: row.listed, group: fg.label, cls: row.cls };
       let id = null;
-      if (!list.length) notFound.push({ ...result, near: near(row) });
-      else if (list.length > 1 || how === 'surname') ambiguous.push({ ...result, candidates: list.map(candidate) });
+      let options = null;
+      if (!list.length) { options = near(row); notFound.push({ ...result, near: options }); }
+      else if (list.length > 1 || how === 'surname') { options = list.map(candidate); ambiguous.push({ ...result, candidates: options }); }
       else {
         id = list[0];
         if (how === 'short') shortMatches.push({ ...result, full_name: nameOf.get(id) });
@@ -270,16 +281,50 @@ function check(rows, data) {
         });
       }
       if (!fg.group) { rowsUnknownGroup.push(result); continue; }
-      if (!groupRows.has(fg.group.id)) groupRows.set(fg.group.id, { fg, ids: new Set(), unmatched: 0 });
+      if (!groupRows.has(fg.group.id)) groupRows.set(fg.group.id, { fg, ids: new Set(), unmatched: 0, skipped: 0 });
       const gr = groupRows.get(fg.group.id);
-      if (id === null) { gr.unmatched += 1; continue; }
+      if (id === null) {
+        const inGroup = options.filter(c => rosterOf.get(fg.group.id).has(c.id));
+        const value = decide({
+          key: `row:${fg.label}:${normName(row.name)}`,
+          kind: list.length ? 'ambiguous' : 'not_found',
+          title: row.listed !== row.name ? `${row.name} (в списке: ${row.listed})` : row.name,
+          group: fg.label,
+          cls: row.cls,
+          question: list.length ? (how === 'surname' ? 'в файле только фамилия' : 'подходят несколько учеников') : 'не найден в Пульсе',
+          options: [...options.map(c => ({ value: String(c.id), label: candText(c) })), { value: 'skip', label: 'не добавлять' }],
+          default: inGroup.length === 1 ? String(inGroup[0].id) : null,
+        });
+        if (value && value !== 'skip') { id = Number(value); }
+        else { if (value === 'skip') gr.skipped += 1; else gr.unmatched += 1; continue; }
+      }
       gr.ids.add(id);
-      if (!placed.has(id)) placed.set(id, []);
-      if (!placed.get(id).includes(fg.group.id)) placed.get(id).push(fg.group.id);
+      place(id, fg.group.id);
     }
   }
 
-  // По группам: остаются, приходят (откуда), уходят (куда), итог по файлу.
+  // Ученик в двух группах файла: оставить в обеих или только в одной. По умолчанию «в обеих», если он и сейчас в обеих.
+  for (const [id, gs] of [...placed.entries()]) {
+    if (gs.length < 2) continue;
+    const now = groupsOf.get(id) || [];
+    const value = decide({
+      key: `two:${id}`,
+      kind: 'two_groups',
+      title: nameOf.get(id),
+      group: gs.map(title).join(', '),
+      cls: classOf(id),
+      question: `в файле в ${gs.length} группах, сейчас: ${now.length ? now.map(title).join(', ') : 'нет в составах'}`,
+      options: [{ value: 'both', label: 'оставить в обеих группах' }, ...gs.map(g => ({ value: String(g), label: `только ${title(g)}` }))],
+      default: gs.every(g => now.includes(g)) ? 'both' : null,
+    });
+    if (value && value !== 'both') {
+      const keep = Number(value);
+      for (const g of gs) if (g !== keep) groupRows.get(g).ids.delete(id);
+      placed.set(id, [keep]);
+    }
+  }
+
+  // По группам: остаются, приходят (откуда), уходят (куда), итог по файлу без несопоставленных.
   const groupReport = [];
   const moves = [];
   const leaving = [];
@@ -305,7 +350,7 @@ function check(rows, data) {
     groupReport.push({
       group_id: groupId, file: gr.fg.label, title: title(groupId), parallel: groupById.get(groupId).parallel,
       digital: groupById.get(groupId).campus === 'digital',
-      now: now.size, stay, come: come.length, leave: gone.length, unmatched: gr.unmatched, total: gr.ids.size + gr.unmatched,
+      now: now.size, stay, come: come.length, leave: gone.length, unmatched: gr.unmatched, skipped: gr.skipped, total: gr.ids.size,
       file_teacher: gr.fg.teacher, pulse_teachers: teacherNames(groupId),
       teacher_differs: pulseSurnames.length > 0 && !pulseSurnames.some(s => fileTeachers.includes(s)),
       come_list: come, leave_list: gone,
@@ -314,27 +359,59 @@ function check(rows, data) {
   const byRu = (k) => (a, b) => String(a[k]).localeCompare(String(b[k]), 'ru');
   groupReport.sort((a, b) => (a.parallel ?? 99) - (b.parallel ?? 99) || Number(a.digital) - Number(b.digital) || String(a.title).localeCompare(String(b.title), 'ru'));
 
-  // Есть в составах модуля, но нет ни в одной группе файла.
+  // Ученики групп из файла, которых нет ни в одной группе файла: после загрузки их не будет в этих группах.
+  // Группы, которых нет в файле, при загрузке не меняются: их ученики отдельным списком.
   const missing = [];
   for (const [id, gs] of groupsOf) {
     if (placed.has(id)) continue;
-    missing.push({ full_name: nameOf.get(id) || 'Ученик', cls: classOf(id), groups: gs.map(title), in_file_group: gs.some(g => groupRows.has(g)) });
+    const fileGs = gs.filter(g => groupRows.has(g));
+    if (!fileGs.length) continue;
+    const other = gs.filter(g => !groupRows.has(g));
+    missing.push({ full_name: nameOf.get(id) || 'Ученик', cls: classOf(id), groups: fileGs.map(title), stays_in: other.map(title) });
   }
-  const untouched = groups.filter(g => !groupRows.has(g.id)).map(g => ({ title: groupTitle(g), now: rosterOf.get(g.id).size, teachers: teacherNames(g.id) }));
+  const untouched = groups.filter(g => !groupRows.has(g.id)).map(g => ({
+    group_id: g.id, title: groupTitle(g), now: rosterOf.get(g.id).size, teachers: teacherNames(g.id),
+    students: [...rosterOf.get(g.id)].map(id => ({ full_name: nameOf.get(id) || 'Ученик', cls: classOf(id) })).sort(byRu('full_name')),
+  }));
 
-  // Ученики в двух группах: по файлу и сейчас в модуле.
+  // Ученики в двух группах: по файлу (после решений) и сейчас в модуле.
   const twoInFile = [...placed.entries()].filter(([, gs]) => gs.length > 1).map(([id, gs]) => ({ full_name: nameOf.get(id), groups: gs.map(title), now: currentTitles(id) }));
   const twoNow = [...groupsOf.entries()].filter(([, gs]) => gs.length > 1).map(([id, gs]) => ({ full_name: nameOf.get(id), groups: gs.map(title), in_file: (placed.get(id) || []).map(title) }));
 
-  // Баллы «Модуля 2» у тех, кто меняет группу: внесены в группе, где ученика по файлу не будет.
+  // Баллы «Модуля 2», внесённые в группе, где ученика после загрузки не будет. По умолчанию переносятся вместе
+  // с учеником, если его новая группа ровно одна среди групп этой работы и спецификация у групп одна.
+  const workById = new Map(works.map(w => [w.id, w]));
+  const finalOf = (id) => {
+    const gs = new Set();
+    for (const g of groupsOf.get(id) || []) if (!groupRows.has(g)) gs.add(g);
+    for (const g of placed.get(id) || []) gs.add(g);
+    return [...gs];
+  };
   const m2 = [];
   for (const s of module2) {
-    const target = placed.get(s.student_id);
-    if (!target || target.includes(s.group_id)) continue;
-    m2.push({ full_name: nameOf.get(s.student_id) || 'Ученик', work: s.title, entered_in: title(s.group_id) || 'группа не текущая', scores: s.scores, to: target.map(title) });
+    const final = finalOf(s.student_id);
+    if (final.includes(s.group_id)) continue;
+    const w = workById.get(s.work_id);
+    const versionOf = new Map(w.groups.map(g => [g.group_id, g.version]));
+    const targets = final.filter(g => versionOf.has(g));
+    let reason = '';
+    if (!placed.has(s.student_id)) reason = 'ученика нет в файле, баллы остаются в прежней группе';
+    else if (targets.length !== 1) reason = targets.length ? 'новых групп в этой работе несколько' : 'новой группы нет в этой работе';
+    else if (versionOf.get(targets[0]) !== versionOf.get(s.group_id)) reason = 'у новой группы другая спецификация';
+    m2.push({
+      key: `m:${s.work_id}:${s.student_id}`, work_id: s.work_id, student_id: s.student_id,
+      full_name: nameOf.get(s.student_id) || 'Ученик', work: w.title, entered_in: title(s.group_id), from_group: s.group_id,
+      scores: s.scores, to: final.map(title), to_group: reason ? null : targets[0], movable: !reason, reason,
+    });
   }
   const m2ByGroup = new Map();
   for (const r of m2) m2ByGroup.set(r.entered_in, (m2ByGroup.get(r.entered_in) || 0) + 1);
+
+  const pending = decisions.filter(d => d.value === null).length;
+  const pairs = [...groupRows.entries()].map(([g, gr]) => [g, [...gr.ids].sort((a, b) => a - b)]).sort((a, b) => a[0] - b[0]);
+  const movable = m2.filter(r => r.movable).map(r => [r.key, r.from_group, r.to_group, r.scores]);
+  const snapshot = [...rosterOf.entries()].map(([g, ids]) => [g, [...ids].sort((a, b) => a - b)]).sort((a, b) => a[0] - b[0]);
+  const token = crypto.createHash('sha256').update(JSON.stringify([pairs, movable, snapshot, decisions.map(d => [d.key, d.value])])).digest('hex').slice(0, 32);
 
   const summary = {
     rows: rows.length,
@@ -350,37 +427,175 @@ function check(rows, data) {
     not_found: notFound.length,
     ambiguous: ambiguous.length,
     missing: missing.length,
-    module2_works: new Set(module2.map(s => s.work_id)).size,
-    module2_movers: new Set(m2.map(r => r.full_name)).size,
+    untouched_groups: untouched.length,
+    decisions: decisions.length,
+    pending,
+    module2_works: works.length,
+    module2_movers: new Set(m2.map(r => r.student_id)).size,
     module2_rows: m2.length,
   };
   return {
-    summary,
-    groups: groupReport,
-    digital_map: digitalMap.sort(byRu('file')),
-    unresolved_groups: unresolved.sort(byRu('file')),
-    rows_unknown_group: rowsUnknownGroup,
-    not_found: notFound.sort(byRu('name')),
-    ambiguous: ambiguous.sort(byRu('name')),
-    short_matches: shortMatches.sort(byRu('name')),
-    moves: moves.sort(byRu('full_name')),
-    leaving: leaving.sort(byRu('full_name')),
-    missing: missing.sort(byRu('full_name')),
-    untouched_groups: untouched,
-    checks,
-    two_in_file: twoInFile.sort(byRu('full_name')),
-    two_now: twoNow.sort(byRu('full_name')),
-    module2: m2.sort(byRu('full_name')),
-    module2_by_group: [...m2ByGroup.entries()].map(([group, students_]) => ({ group, students: students_ })).sort(byRu('group')),
+    report: {
+      token,
+      summary,
+      groups: groupReport,
+      digital_map: digitalMap.sort(byRu('file')),
+      unresolved_groups: unresolved.sort(byRu('file')),
+      rows_unknown_group: rowsUnknownGroup,
+      decisions,
+      not_found: notFound.sort(byRu('name')),
+      ambiguous: ambiguous.sort(byRu('name')),
+      short_matches: shortMatches.sort(byRu('name')),
+      moves: moves.sort(byRu('full_name')),
+      leaving: leaving.sort(byRu('full_name')),
+      missing: missing.sort(byRu('full_name')),
+      untouched_groups: untouched,
+      checks,
+      two_in_file: twoInFile.sort(byRu('full_name')),
+      two_now: twoNow.sort(byRu('full_name')),
+      module2: m2.sort(byRu('full_name')),
+      module2_by_group: [...m2ByGroup.entries()].map(([group, students_]) => ({ group, students: students_ })).sort(byRu('group')),
+      module2_works: works.map(w => ({ id: w.id, title: w.title, parallel: w.parallel, held_on: w.held_on })),
+    },
+    pairs,
+    snapshot,
+    movable: m2.filter(r => r.movable),
   };
 }
 
-// Сверка без записи.
+function cleanChosen(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return {};
+  const out = {};
+  for (const [k, v] of Object.entries(value).slice(0, 5000)) if (typeof v === 'string' || typeof v === 'number') out[String(k).slice(0, 400)] = String(v);
+  return out;
+}
+
+// Сверка без записи; с решениями по спорным строкам, если они пришли.
 async function run(db, data) {
   const rows = cleanRows(data && data.rows);
   if (!rows) return bad(`Нужен список строк, не больше ${MAX_ROWS}`);
   if (!rows.length) return bad('В файле нет учеников');
-  return { status: 200, body: check(rows, await load(db)) };
+  return { status: 200, body: check(rows, await load(db), cleanChosen(data.decisions)).report };
 }
 
-module.exports = { run, check, fileSurnames, normClass, cyr, levenshtein, foldName };
+function validDate(text) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(String(text || ''))) return null;
+  const [y, m, d] = text.split('-').map(Number);
+  const date = new Date(Date.UTC(y, m - 1, d));
+  if (y < 2000 || y > 2100 || date.getUTCMonth() !== m - 1 || date.getUTCDate() !== d) return null;
+  return text;
+}
+
+// Загрузка: тот же расчёт, что в сверке, с теми же решениями; если с тех пор что-то изменилось, отказ.
+// Одна команда: загрузка, её группы и составы, копия составов всех групп, перенос баллов «Модуля 2» с историей.
+async function apply(db, user, userId, data) {
+  const rows = cleanRows(data && data.rows);
+  if (!rows || !rows.length) return bad('Нет строк для загрузки');
+  const fromDate = validDate(data.from_date);
+  if (!fromDate) return bad('Нужна дата, с которой действуют составы');
+  const result = check(rows, await load(db), cleanChosen(data.decisions));
+  if (!data.token || data.token !== result.report.token) return conflict('Данные изменились после сверки. Сверьте файл ещё раз.');
+  if (result.report.summary.pending) return bad(`Не решено спорных строк: ${result.report.summary.pending}`);
+  if (!result.pairs.length) return bad('В файле нет групп, найденных в Пульсе');
+  const keep = new Set(Array.isArray(data.keep_scores) ? data.keep_scores.map(String) : []);
+  const moves = result.movable.filter(m => !keep.has(m.key));
+  const flat = (list) => {
+    const g = []; const s = [];
+    for (const [groupId, ids] of list) for (const id of ids) { g.push(groupId); s.push(id); }
+    return [g, s];
+  };
+  const [mg, ms] = flat(result.pairs);
+  const [sg, ss] = flat(result.snapshot);
+  const name = await authorName(db, user, userId);
+  const r = await db.query(
+    `WITH l AS (
+       INSERT INTO monitoring.roster_loads (from_date, groups_count, students_count, scores_moved, created_by, created_by_name)
+       VALUES ($1::date, $2, $3, $15, $4, $5) RETURNING id
+     ), g AS (
+       INSERT INTO monitoring.roster_load_groups (load_id, group_id) SELECT l.id, x FROM l, unnest($6::int[]) x RETURNING 1
+     ), m AS (
+       INSERT INTO monitoring.roster_load_members (load_id, group_id, student_id)
+       SELECT l.id, x.g, x.s FROM l, unnest($7::int[], $8::int[]) AS x(g, s) RETURNING 1
+     ), sn AS (
+       INSERT INTO monitoring.roster_load_snapshot (load_id, group_id, student_id)
+       SELECT l.id, x.g, x.s FROM l, unnest($9::int[], $10::int[]) AS x(g, s) RETURNING 1
+     ), mv AS (
+       SELECT * FROM unnest($11::int[], $12::int[], $13::int[], $14::int[]) AS x(work_id, student_id, from_group, to_group)
+     ), ts AS (
+       UPDATE monitoring.task_scores t SET group_id = mv.to_group, updated_by = $4, updated_at = now()
+       FROM mv WHERE t.work_id = mv.work_id AND t.student_id = mv.student_id AND t.group_id = mv.from_group
+       RETURNING t.work_id, t.task_id, t.student_id, t.group_id, t.score
+     ), ps AS (
+       UPDATE monitoring.part_status p SET group_id = mv.to_group, updated_by = $4, updated_at = now()
+       FROM mv WHERE p.work_id = mv.work_id AND p.student_id = mv.student_id AND p.group_id = mv.from_group
+       RETURNING p.work_id, p.part_id, p.student_id, p.group_id, p.status
+     ), h AS (
+       INSERT INTO monitoring.score_history (work_id, student_id, group_id, task_id, old_value, new_value, changed_by, note)
+       SELECT work_id, student_id, group_id, task_id, score::text, score::text, $4, 'перенесено при смене состава' FROM ts
+       UNION ALL
+       SELECT work_id, student_id, group_id, NULL, NULL, status, $4, 'перенесено при смене состава' FROM ps
+       RETURNING 1
+     ), rec AS (
+       INSERT INTO monitoring.roster_load_score_moves (load_id, work_id, student_id, from_group, to_group, scores)
+       SELECT l.id, mv.work_id, mv.student_id, mv.from_group, mv.to_group,
+              (SELECT count(*) FROM ts WHERE ts.work_id = mv.work_id AND ts.student_id = mv.student_id AND ts.score IS NOT NULL)
+       FROM l, mv RETURNING scores
+     )
+     SELECT l.id, (SELECT count(*) FROM g)::int AS groups, (SELECT count(*) FROM m)::int AS students,
+            (SELECT count(*) FROM ts WHERE score IS NOT NULL)::int AS scores, (SELECT count(*) FROM rec)::int AS moved_students,
+            (SELECT count(*) FROM h)::int AS history
+     FROM l`,
+    [fromDate, result.pairs.length, mg.length, userId, name, result.pairs.map(p => p[0]), mg, ms, sg, ss,
+      moves.map(m => m.work_id), moves.map(m => m.student_id), moves.map(m => m.from_group), moves.map(m => m.to_group),
+      moves.reduce((n, m) => n + m.scores, 0)],
+  );
+  const row = r.rows[0];
+  return { status: 200, body: { done: true, id: row.id, groups: row.groups, students: row.students, scores_moved: row.scores, moved_students: row.moved_students } };
+}
+
+// Отмена загрузки: составы снова прежние, перенесённые баллы возвращаются в прежнюю группу (если их с тех пор не меняли).
+async function cancel(db, user, userId, loadId) {
+  const name = await authorName(db, user, userId);
+  const r = await db.query(
+    `WITH l AS (
+       UPDATE monitoring.roster_loads SET cancelled_by = $2, cancelled_by_name = $3, cancelled_at = now()
+       WHERE id = $1 AND cancelled_at IS NULL RETURNING id
+     ), mv AS (
+       SELECT work_id, student_id, from_group, to_group FROM monitoring.roster_load_score_moves
+       WHERE load_id IN (SELECT id FROM l) AND moved_back_at IS NULL
+     ), ts AS (
+       UPDATE monitoring.task_scores t SET group_id = mv.from_group, updated_by = $2, updated_at = now()
+       FROM mv WHERE t.work_id = mv.work_id AND t.student_id = mv.student_id AND t.group_id = mv.to_group
+       RETURNING t.work_id, t.task_id, t.student_id, t.group_id, t.score
+     ), ps AS (
+       UPDATE monitoring.part_status p SET group_id = mv.from_group, updated_by = $2, updated_at = now()
+       FROM mv WHERE p.work_id = mv.work_id AND p.student_id = mv.student_id AND p.group_id = mv.to_group
+       RETURNING p.work_id, p.part_id, p.student_id, p.group_id, p.status
+     ), h AS (
+       INSERT INTO monitoring.score_history (work_id, student_id, group_id, task_id, old_value, new_value, changed_by, note)
+       SELECT work_id, student_id, group_id, task_id, score::text, score::text, $2, 'возвращено при отмене загрузки составов' FROM ts
+       UNION ALL
+       SELECT work_id, student_id, group_id, NULL, NULL, status, $2, 'возвращено при отмене загрузки составов' FROM ps
+       RETURNING 1
+     ), back AS (
+       UPDATE monitoring.roster_load_score_moves SET moved_back_at = now() WHERE load_id IN (SELECT id FROM l) AND moved_back_at IS NULL RETURNING 1
+     )
+     SELECT (SELECT count(*) FROM l)::int AS cancelled, (SELECT count(*) FROM ts WHERE score IS NOT NULL)::int AS scores,
+            (SELECT count(*) FROM h)::int AS history, (SELECT count(*) FROM back)::int AS back`,
+    [loadId, userId, name],
+  );
+  if (!r.rows[0].cancelled) return conflict('Эта загрузка уже отменена или её нет');
+  return { status: 200, body: { done: true, scores_returned: r.rows[0].scores } };
+}
+
+// Загрузки составов с даты: действующие и отменённые, с авторами.
+async function status(db) {
+  const r = await db.query(
+    `SELECT id, from_date::text AS from_date, groups_count, students_count, scores_moved, created_by_name, created_at,
+            cancelled_by_name, cancelled_at
+     FROM monitoring.roster_loads ORDER BY id DESC LIMIT 20`,
+  );
+  return { status: 200, body: { loads: r.rows } };
+}
+
+module.exports = { run, apply, cancel, status, check, fileSurnames, normClass, cyr, levenshtein, foldName };
