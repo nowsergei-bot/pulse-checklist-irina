@@ -437,23 +437,29 @@ function tableRowDated(idsAt, nowIds, values, points, threshold) {
           return a === null || b === null ? null : a - b;
         }).filter(d => d !== null);
         if (diffs.length) c.trend = kindOf(roundSym(diffs.reduce((x, y) => x + y, 0) / diffs.length));
+        // Для подсказки: сколько учеников есть и в предыдущей работе группы, их средний там и здесь.
+        const pairs = (idsAt[points[i].key] || []).map(id => values.get(id))
+          .map(v => [v[points[prev].key][code], v[points[i].key][code]]).filter(([b, a]) => a !== null && b !== null);
+        c.paired = pairs.length ? { m: pairs.length, before: Math.round(pairs.reduce((x, y) => x + y[0], 0) / pairs.length), after: Math.round(pairs.reduce((x, y) => x + y[1], 0) / pairs.length) } : { m: 0 };
       }
       prev = i;
     });
     const filled = cells.filter(Boolean);
-    const gains = nowIds.map(id => {
+    const both = nowIds.map(id => {
       const v = values.get(id);
       const start = v.placement ? v.placement[code] : null;
       const last = [...points].reverse().filter(p => p.key !== 'placement').map(p => v[p.key][code]).find(x => x !== null);
-      return start === null || last === undefined ? null : last - start;
-    }).filter(d => d !== null);
+      return start === null || last === undefined ? null : [start, last];
+    }).filter(Boolean);
+    const gains = both.map(([a, b]) => b - a);
     let toStart = null;
     if (filled.length === 1) toStart = { kind: 'one' };
     else if (gains.length) {
       const diff = roundSym(gains.reduce((a, b) => a + b, 0) / gains.length);
-      toStart = { diff, kind: kindOf(diff) };
+      const avg = (k) => Math.round(both.reduce((x, y) => x + y[k], 0) / both.length);
+      toStart = { diff, kind: kindOf(diff), n: both.length, start: avg(0), last: avg(1) };
     } else if (filled.length > 1) toStart = { kind: 'no_start' };
-    out[code] = { cells: cells.map(c => (c ? { percent: c.percent, n: c.n, trend: c.trend } : null)), to_start: toStart };
+    out[code] = { cells: cells.map(c => (c ? { percent: c.percent, n: c.n, trend: c.trend, paired: c.paired || null } : null)), to_start: toStart };
   }
   return out;
 }

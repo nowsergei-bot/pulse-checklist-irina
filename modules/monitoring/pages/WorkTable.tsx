@@ -5,8 +5,21 @@ import { BAND_LEGEND, percentBand } from './palette';
 // Таблица «группа × работа» над вкладками работ (Ира, 28.10): процент по каждой работе со значком к предыдущей
 // работе группы, «К старту» в пунктах. Строка параллели посчитана сервером только по ученикам с входным.
 
-type Cell = { percent: number; n: number; trend: 'up' | 'down' | 'same' | null } | null;
-type ToStart = { diff: number; kind: 'up' | 'down' | 'same' } | { kind: 'one' } | { kind: 'no_start' } | null;
+type Paired = { m: number; before?: number; after?: number } | null;
+type Cell = { percent: number; n: number; trend: 'up' | 'down' | 'same' | null; paired?: Paired } | null;
+type ToStart = { diff: number; kind: 'up' | 'down' | 'same'; n?: number; start?: number; last?: number } | { kind: 'one' } | { kind: 'no_start' } | null;
+
+// Подсказка при наведении (и фокусе с клавиатуры): откуда значок и «К старту».
+function Tip({ text, children }: { text: string | null; children: JSX.Element }) {
+  if (!text) return children;
+  return <span className="mon-wt__tipwrap" tabIndex={0}>{children}<span className="mon-wt__tip" role="tooltip">{text}</span></span>;
+}
+const cellTip = (c: NonNullable<Cell>) => {
+  const p = c.paired;
+  if (!p) return `Учеников в работе: ${c.n}.`;
+  if (!p.m) return `Учеников в работе: ${c.n}. Из них есть и в предыдущей работе: 0, значка нет.`;
+  return `Учеников в работе: ${c.n}. Из них есть и в предыдущей работе: ${p.m}. Их средний: было ${p.before}%, стало ${p.after}%.`;
+};
 type Row = { cells: Cell[]; to_start: ToStart };
 export type WorkTableData = {
   groups: ({ group_id: number; title: string } & Record<string, Row | number | string>)[];
@@ -22,21 +35,21 @@ function Td({ c, total, par }: { c: Cell; total: Cell; par: boolean }) {
   if (!c) {
     return <td><span className={`mon-wt__cell ${total ? 'is-nodata' : 'is-none'}`}>{total ? 'нет данных' : 'не внесено'}</span></td>;
   }
-  return (
-    <td>
-      <span className={`mon-wt__cell ${heat(c.percent)}`} title={par ? `${c.n} ${c.n % 10 === 1 && c.n % 100 !== 11 ? 'ученик' : 'учеников'} с этой работой и входным` : `${c.n} уч.`}>
-        {c.percent}%{c.trend ? <i className={`is-${c.trend}`}>{ICON[c.trend]}</i> : null}
-      </span>
-    </td>
+  const body = (
+    <span className={`mon-wt__cell ${heat(c.percent)}`} title={par ? `${c.n} ${c.n % 10 === 1 && c.n % 100 !== 11 ? 'ученик' : 'учеников'} с этой работой и входным` : undefined}>
+      {c.percent}%{c.trend ? <i className={`is-${c.trend}`}>{ICON[c.trend]}</i> : null}
+    </span>
   );
+  return <td>{par ? body : <Tip text={cellTip(c)}>{body}</Tip>}</td>;
 }
 
 function Start({ t }: { t: ToStart }) {
   if (!t) return <td className="mon-wt__start" />;
   if (t.kind === 'one') return <td className="mon-wt__start is-note">одна работа</td>;
   if (t.kind === 'no_start') return <td className="mon-wt__start is-note">нет входного</td>;
-  const d = t as { diff: number; kind: string };
-  return <td className={`mon-wt__start is-${d.kind}`}>{signed(d.diff)} п.</td>;
+  const d = t as { diff: number; kind: string; n?: number; start?: number; last?: number };
+  const text = d.n ? `Ученики, которые сейчас в группе: ${d.n}. Их входное: ${d.start}%, последняя работа: ${d.last}%.` : null;
+  return <td className={`mon-wt__start is-${d.kind}`}><Tip text={text}><span>{signed(d.diff)} п.</span></Tip></td>;
 }
 
 export default function WorkTable({ table, points, sections, parallel, threshold }: {
@@ -53,7 +66,7 @@ export default function WorkTable({ table, points, sections, parallel, threshold
       <div className="mon-dyn__block-head">
         <div>
           <h3 className="mon-dyn__title">Динамика: {section.name.toLowerCase()}, {parallel} параллель</h3>
-          <p className="mon-dyn__note">Средний процент выполнения каждой работы по составу группы на дату работы. Значок к предыдущей работе и «К старту» считаются по ученикам: каждый сравнивается сам с собой; «К старту» по ученикам, которые сейчас в группе, от их входного. Строка параллели: только ученики, у которых есть и работа, и входное.</p>
+          <p className="mon-dyn__note">Проценты в клетках по составу группы на дату работы. Значки и «К старту» по одним и тем же ученикам, поэтому могут не совпадать с разницей процентов в клетках. Наведи на клетку или на «К старту», чтобы увидеть, по кому они посчитаны. Строка параллели: только ученики, у которых есть и работа, и входное.</p>
         </div>
         <div className="mon-segmented" role="group" aria-label="Раздел">
           {sections.map(s => <button key={s.code} type="button" className={s.code === section.code ? 'is-current' : undefined} onClick={() => setCode(s.code)}>{s.name}</button>)}

@@ -176,7 +176,10 @@ test('динамика в базе', { skip: !url && 'нет MONITORING_TEST_DAT
     assert.deepEqual(g('11 Ц').cells.map(c => c && [c.percent, c.n]), [[80, 1], [65, 1], null]);
     assert.deepEqual(g('11 А').cells.map(c => c && [c.percent, c.n]), [[50, 4], null, [50, 6]]);
     // «К старту» 11 А: сейчас в группе ученики 1-6, каждый от своего входного: (5 - 5 + 4 - 4 - 30) / 5 = -6.
-    assert.deepEqual(g('11 А').to_start, { diff: -6, kind: 'down' });
+    assert.deepEqual(g('11 А').to_start, { diff: -6, kind: 'down', n: 5, start: 56, last: 50 });
+    // Подсказка к значку: сколько учеников есть и в предыдущей работе группы, их средний там и здесь.
+    assert.deepEqual(g('11 Ц').cells[1].paired, { m: 1, before: 80, after: 65 });
+    assert.deepEqual(g('11 А').cells[2].paired, { m: 5, before: 56, after: 50 });
     // Его собственный «К старту» тот же, где бы ни были записаны баллы.
     assert.equal(r.body.students.find(x => x.id === 6).to_start, -30);
     assert.equal(r.body.table.roster_note, 'Составы групп менялись с 01.11.2026: Пробный ЕГЭ 1 по составам до 01.11, Пробный ЕГЭ 2 по новым.');
