@@ -275,9 +275,69 @@ function PlacementFieldsSection() {
   );
 }
 
+type RecountData = {
+  from: number; to: number; current_four: number | null; compared: number; changed: number;
+  works: { title: string; parallel: number; year: string | null; status: string; compared: number; changed: number;
+    groups: { title: string | null; digital: boolean | null; compared: number; changed: number; moves: Record<string, number> }[] }[];
+};
+
+const moveText = (moves: Record<string, number>) => Object.entries(moves).map(([k, n]) => {
+  const [a, b] = k.split('→');
+  return `было «${a}», стало «${b}»: ${n}`;
+}).join('; ');
+
+// Пересчёт при пороге «4» от 75 % вместо 74 % (11.12.2026): только количество, без ФИО.
+function ScaleRecountSection() {
+  const { data, error } = useApi<RecountData>('/schema/scale-recount');
+  return (
+    <>
+      <h2>Порог «4»: {data ? `${data.from} % и ${data.to} %` : '74 % и 75 %'}</h2>
+      {error ? <p className="mon-err" role="alert">Не удалось загрузить: {error}</p> : !data ? <p>Загружаем…</p> : (
+        <>
+          <p>
+            Сколько учеников в уже внесённых работах получают другую отметку при «4» от {data.to} % вместо {data.from} %.
+            Только полные работы, процент округлён до целого, группа: где внесены баллы. Сейчас в базе «4» от {data.current_four ?? '?'} %.
+          </p>
+          <p><b>Всего: {data.changed} из {data.compared} полных работ{data.changed ? ', было «4», стало «3»' : ''}.</b></p>
+          {data.works.length ? (
+            <table style={{ borderCollapse: 'collapse', marginBottom: 24 }}>
+              <thead>
+                <tr><th style={cell}>Работа</th><th style={cell}>Параллель</th><th style={cell}>Группа</th><th style={num}>Полных работ</th><th style={num}>Другая отметка</th><th style={cell}>Как изменится</th></tr>
+              </thead>
+              <tbody>
+                {data.works.flatMap((w, wi) => [
+                  <tr key={`w${wi}`} style={{ background: '#f6f3f0' }}>
+                    <td style={cell}><b>{w.title}</b>{w.year ? ` (${w.year})` : ''}</td>
+                    <td style={cell}>{w.parallel}</td>
+                    <td style={cell}>все группы</td>
+                    <td style={num}>{w.compared}</td>
+                    <td style={num}><b>{w.changed}</b></td>
+                    <td style={cell}></td>
+                  </tr>,
+                  ...w.groups.map((g, gi) => (
+                    <tr key={`w${wi}g${gi}`}>
+                      <td style={cell}></td>
+                      <td style={cell}></td>
+                      <td style={cell}>{groupTitle(g)}</td>
+                      <td style={num}>{g.compared}</td>
+                      <td style={num}>{g.changed}</td>
+                      <td style={cell}>{moveText(g.moves)}</td>
+                    </tr>
+                  )),
+                ])}
+              </tbody>
+            </table>
+          ) : <p>Работ с отметкой и внесёнными баллами нет.</p>}
+        </>
+      )}
+    </>
+  );
+}
+
 function SchemaTables({ data }: { data: SchemaData }) {
   return (
     <section>
+      <ScaleRecountSection />
       {data.roster_discrepancies ? <RosterDiscrepancies rows={data.roster_discrepancies} /> : null}
       {data.import_discrepancies && data.import_discrepancies.length ? (
         <>

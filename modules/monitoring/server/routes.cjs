@@ -3,6 +3,7 @@
 
 const { loadRoles, capabilities, visibleRoles } = require('./lib/access.cjs');
 const { schema, placementSchema } = require('./schema.cjs');
+const { scaleRecount } = require('./scale-recount.cjs');
 const { placementFields } = require('./placement-fields.cjs');
 const roles = require('./roles.cjs');
 const specs = require('./specs.cjs');
@@ -176,11 +177,12 @@ module.exports = async function route({ path, method, query, body, user, db, fil
     }
     return { status: 405, body: { error: 'method_not_allowed' } };
   }
-  if (path === '/schema' || path.startsWith('/schema/placement') || path.startsWith('/roles')) {
+  if (path === '/schema' || path.startsWith('/schema/placement') || path === '/schema/scale-recount' || path.startsWith('/roles')) {
     if (!caps.manage) return forbidden;
     if (path === '/schema' && method === 'GET') return schema(db, user);
     if (path === '/schema/placement' && method === 'GET') return placementSchema(db);
     if (path === '/schema/placement-fields' && method === 'GET') return placementFields(db);
+    if (path === '/schema/scale-recount' && method === 'GET') return scaleRecount(db);
     if (path === '/roles' && method === 'GET') return { status: 200, body: { users: await roles.listUsers(db, query && query.q), names: roles.ROLE_NAMES } };
     if (path === '/roles' && method === 'POST') {
       const data = parseBody(body);

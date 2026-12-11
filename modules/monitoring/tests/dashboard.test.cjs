@@ -276,6 +276,24 @@ test('дашборд в базе', { skip: !url && 'нет MONITORING_TEST_DATAB
     assert.equal((await call(105, '/dashboard/group', 'GET', { work: 'Модуль 1', group: '99' })).status, 404);
   });
 
+  await t.test('пересчёт порога «4» (74 → 75 %): только количество, по работам и группам, без ФИО', async () => {
+    assert.equal((await call(105, '/schema/scale-recount')).status, 403, 'заместитель не видит');
+    assert.equal((await call(104, '/schema/scale-recount')).status, 403, 'заведующая не видит');
+    const r = await call(1, '/schema/scale-recount');
+    assert.equal(r.status, 200);
+    const b = r.body;
+    // 9 А: 90, 74, 46 → у 74 % было «4», стало «3». 9 Ц: 100. 11 А: 100, 92. Пробный ЕГЭ без отметки не считается.
+    assert.deepEqual([b.from, b.to, b.current_four, b.compared, b.changed], [74, 75, 74, 6, 1]);
+    assert.deepEqual(b.works.map(w => [w.title, w.parallel, w.compared, w.changed]), [['Модуль 1', 9, 4, 1], ['Модуль 1', 11, 2, 0]]);
+    assert.deepEqual(b.works[0].groups.map(g => [g.title, g.digital, g.compared, g.changed, g.moves]), [['9 А', false, 3, 1, { '4→3': 1 }], ['9 Ц', true, 1, 0, {}]]);
+    assert.ok(!/Ученик|full_name|student/.test(JSON.stringify(b)), 'в ответе нет учеников');
+    // Половина балла: 37,5 из 50 = 75 % → «4» и по 74 %, и по 75 %: не меняется.
+    const { withFour } = require('../server/scale-recount.cjs');
+    const { markFor, percentOf } = require('../server/lib/calc.cjs');
+    const sc = (await db.query('SELECT mark, min_percent FROM monitoring.grade_scale_rows WHERE scale_id = $1', [scale.id])).rows;
+    assert.deepEqual([percentOf(37.5, 50), markFor(75, withFour(sc, 74)), markFor(75, withFour(sc, 75)), markFor(74, withFour(sc, 74)), markFor(74, withFour(sc, 75))], [75, '4', '4', '4', '3']);
+  });
+
   await t.test('дашборд видят заместитель директора, заведующая и data_admin; учитель ни по одному адресу', async () => {
     for (const user of [105, 104, 1]) assert.equal((await call(user, '/dashboard')).status, 200, `роль ${user}`);
     assert.deepEqual(await dash({ work: 'Модуль 1' }, 104), await dash({ work: 'Модуль 1' }, 105), 'заведующая видит то же');

@@ -171,7 +171,7 @@ async function workResults(db, work) {
       if (!own.length) continue;
       sections[code] = percentOf(own.reduce((a, t) => a + Number(x.scores.get(t.id) || 0), 0), own.reduce((a, t) => a + t.max_points, 0));
     }
-    out.set(id, { percent: res.percent, total: res.total, sections, scores: x.scores, own_spec: st !== struct, max_points: Number(st.max_points ?? work.max_points) });
+    out.set(id, { percent: res.percent, total: res.total, sections, scores: x.scores, own_spec: st !== struct, max_points: Number(st.max_points ?? work.max_points), group_id: g ? g[0] : null });
   }
   return { results: out, tasks: struct.tasks };
 }
