@@ -863,11 +863,14 @@ export function niceAxis(max: number): { top: number; ticks: number[] } {
   };
 }
 
-export type AttentionGroup = "A" | "B";
+export type AttentionGroup = "A" | "B" | "C";
 export const ATTENTION_GROUP_NAMES: Record<AttentionGroup, string> = {
   A: "Требуют внимания",
   B: "Есть уроки ниже 70",
+  // Ира, 12.12.2026: учителя, попавшие в раздел только из-за оценки наблюдателя ниже уровня по баллам.
+  C: "Наблюдатель оценил ниже баллов",
 };
+export const ATTENTION_GROUP_ORDER: AttentionGroup[] = ["A", "B", "C"];
 /** «1 урок», «2 урока», «5 уроков», «21 урок». */
 export function lessonsRu(count: number): string {
   return `${count} ${pluralRu(count, ["урок", "урока", "уроков"])}`;
@@ -997,7 +1000,10 @@ export function lessonAttention(lesson: ReportVisit): {
   };
 }
 /**
- * «Нужна методическая поддержка» в двух группах. Сравнение итогов точное, без округления.
+ * «Нужна методическая поддержка» в трёх группах (В: «Наблюдатель оценил ниже баллов», с 12.12.2026:
+ * учитель попал в раздел только из-за оценки наблюдателя «Средний» ниже уровня по баллам; у такого учителя нет
+ * урока ниже 70 или 50 по баллам, нет ограничителя, средний итог не ниже 70 и нет оценки «Низкий» / «Очень низкий»). Правило одно для очных и онлайн-уроков.
+ * Прежнее описание групп А и Б: Сравнение итогов точное, без округления.
  * Урок считается по меньшему из уровня по баллам (с ограничителем) и оценки каждого наблюдателя
  * (lessonAttention). А: средний итог по полным урокам ниже 70 или урок ниже 50. Б (если не А): урок ниже 70.
  * Средний итог учителя по долям не меняется. Сначала А, внутри по возрастанию среднего итога.
@@ -1020,14 +1026,30 @@ export function attentionTeachers<
     const scoreB = full.some((l) => l.byScore);
     const otherB = lessons.some((l) => l.observerB || l.limited);
     if (!scoreA && !otherA && !scoreB && !otherB) continue;
-    const group: AttentionGroup = scoreA || otherA ? "A" : "B";
-    const byScore = group === "A" ? scoreA : scoreB,
-      byObserver = group === "A" ? otherA : otherB;
+    const limited = lessons.some((l) => l.limited);
+    // «Низкий» / «Очень низкий» от наблюдателя по-прежнему ведут в А (правило 09.12.2026).
+    const observerOnly = !scoreA && !otherA && !scoreB && !limited;
+    const group: AttentionGroup = observerOnly ? "C" : scoreA || otherA ? "A" : "B";
+    const byScore = group === "A" ? scoreA : group === "B" ? scoreB : false,
+      byObserver = group === "A" ? otherA : group === "B" ? otherB : true;
     const reasons = [
       ...(byScore ? ["по баллам"] : []),
       ...new Set(lessons.flatMap((l) => l.reasons)),
     ];
-    const below70 = full.filter((l) => l.below70).length;
+    const observerLower = lessons.some((l) => l.observerA || l.observerB);
+    // Б: «ниже порога» считает уроки ниже 70 по баллам или с ограничителем; расхождение с наблюдателем дописывается.
+    const below70 =
+      group === "B"
+        ? full.filter((l) => l.byScore || l.limited).length
+        : full.filter((l) => l.below70).length;
+    const repeat =
+      group === "C"
+        ? full.length <= 1
+          ? "единичный результат"
+          : `оценка наблюдателя ниже на ${below70} из ${lessonsGenitive(full.length)}`
+        : group === "B" && observerLower
+          ? `${repeatText(full.length, below70)} и оценка наблюдателя ниже`
+          : repeatText(full.length, below70);
     out.push({
       ...teacher,
       group,
@@ -1036,12 +1058,12 @@ export function attentionTeachers<
       average,
       fullLessons: full.length,
       below70,
-      repeat: repeatText(full.length, below70),
+      repeat,
     });
   }
   return out.sort(
     (a, b) =>
-      Number(a.group === "B") - Number(b.group === "B") ||
+      ATTENTION_GROUP_ORDER.indexOf(a.group) - ATTENTION_GROUP_ORDER.indexOf(b.group) ||
       (a.average ?? Infinity) - (b.average ?? Infinity) ||
       a.name.localeCompare(b.name, "ru"),
   );
@@ -1307,6 +1329,7 @@ export type DepartmentRow = {
   average: number | null;
   a: number;
   b: number;
+  c: number;
 };
 /** Кафедры от низкого среднего итога к высокому; учителя поровну, как в «Среднем итоге». */
 export function departmentRanking(
@@ -1332,6 +1355,7 @@ export function departmentRanking(
         average: schoolAverage(rows),
         a: list.filter((t) => groupByTeacher.get(t.key) === "A").length,
         b: list.filter((t) => groupByTeacher.get(t.key) === "B").length,
+        c: list.filter((t) => groupByTeacher.get(t.key) === "C").length,
       };
     })
     .sort(
@@ -1356,7 +1380,7 @@ export function newTeacherStats(
   directory: Pick<LessonVisitDirectory, "teachers">,
   newTeacherIds: string[] | undefined,
   rows: ReportVisit[],
-  attention: { key: string; below70?: number }[],
+  attention: { key: string; below70?: number; group?: AttentionGroup }[],
   options: { from?: string | null; to?: string | null } = {},
 ): NewTeacherStats {
   const ids = new Set(newTeacherIds || []);
@@ -1373,7 +1397,8 @@ export function newTeacherStats(
     averageNew: schoolAverage(own),
     averageOthers: schoolAverage(others),
     // Учителя, попавшие в список только по оценке наблюдателя, уроков ниже 70 не имеют.
-    below70: attention.filter((a) => keys.has(a.key) && a.below70 !== 0).length,
+    // Группа «Наблюдатель оценил ниже баллов» уроков ниже 70 по баллам не имеет.
+    below70: attention.filter((a) => keys.has(a.key) && a.group !== "C" && a.below70 !== 0).length,
   };
 }
 

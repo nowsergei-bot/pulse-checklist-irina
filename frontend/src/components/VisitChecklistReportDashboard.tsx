@@ -660,6 +660,7 @@ function DirectorSummary({
   }, [report, directory, staffUnits, listedIds, period, range?.from, range?.to]);
   const groupA = data.attention.filter((t) => t.group === "A");
   const groupB = data.attention.filter((t) => t.group === "B");
+  const groupC = data.attention.filter((t) => t.group === "C");
   const metricsByKey = useMemo(
     () => new Map(data.teachers.map((t) => [t.key, teacherMetrics(t.rows)])),
     [data.teachers],
@@ -803,6 +804,7 @@ function DirectorSummary({
         { Показатель: "Наблюдений", Значение: data.rows.filter((v) => !v.self).length },
         { Показатель: ATTENTION_GROUP_NAMES.A, Значение: groupA.length },
         { Показатель: ATTENTION_GROUP_NAMES.B, Значение: groupB.length },
+        { Показатель: ATTENTION_GROUP_NAMES.C, Значение: groupC.length },
       ]);
       sheet(
         "Блоки",
@@ -817,6 +819,7 @@ function DirectorSummary({
           "Средний итог": d.average,
           [ATTENTION_GROUP_NAMES.A]: d.a,
           [ATTENTION_GROUP_NAMES.B]: d.b,
+          [ATTENTION_GROUP_NAMES.C]: d.c,
         })),
       );
       sheet(
@@ -971,6 +974,12 @@ function DirectorSummary({
                   и ещё {groupB.length}{" "}
                   {pluralRu(groupB.length, ["учитель", "учителя", "учителей"])}{" "}
                   с отдельными уроками ниже 70
+                </span>
+              ) : null}
+              {groupC.length ? (
+                <span>
+                  и {groupC.length}{" "}
+                  {pluralRu(groupC.length, ["учитель", "учителя", "учителей"])}, где наблюдатель оценил ниже баллов
                 </span>
               ) : null}
               {linked("support", "Список", true)}
@@ -1307,6 +1316,7 @@ function DirectorSummary({
                   "Средний итог",
                   ATTENTION_GROUP_NAMES.A,
                   ATTENTION_GROUP_NAMES.B,
+                  ATTENTION_GROUP_NAMES.C,
                 ]}
               >
                 {compactRows(data.departments, isOpen("departments")).map((d) => {
@@ -1333,6 +1343,7 @@ function DirectorSummary({
                       </td>
                       <td data-label={ATTENTION_GROUP_NAMES.A}>{d.a || "—"}</td>
                       <td data-label={ATTENTION_GROUP_NAMES.B}>{d.b || "—"}</td>
+                      <td data-label={ATTENTION_GROUP_NAMES.C}>{d.c || "—"}</td>
                     </tr>
                   );
                 })}
@@ -2280,7 +2291,7 @@ export default function VisitChecklistReportDashboard({
   const teacherResultRows = resultGroups.flatMap((group) =>
     group.rows.map((row) => ({ ...row, groupKey: group.key })),
   );
-  // Нужна методическая поддержка = «Требуют внимания» (А) + «Есть уроки ниже 70» (Б).
+  // Нужна методическая поддержка = «Требуют внимания» (А) + «Есть уроки ниже 70» (Б) + «Наблюдатель оценил ниже баллов» (В).
   const support = attentionTeachers(teachers);
   // Сортировка живёт в адресе страницы, поэтому не сбрасывается при смене периода и фильтров.
   const sortOf = (name: string, fallback: TeacherSort) =>
@@ -2302,7 +2313,7 @@ export default function VisitChecklistReportDashboard({
   );
   const isNewTeacher = (t: { key: string }) => newKeys.has(t.key);
   // «Нужна методическая поддержка»: группы А и Б остаются на своих местах, сортировка идёт внутри группы.
-  const supportList = (["A", "B"] as const).flatMap((group) =>
+  const supportList = (["A", "B", "C"] as const).flatMap((group) =>
     sortTeachers(
       support.filter((t) => t.group === group),
       sortSupport,

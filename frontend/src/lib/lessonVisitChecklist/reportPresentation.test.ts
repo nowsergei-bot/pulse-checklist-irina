@@ -9,6 +9,7 @@ import {
 } from "./visitChecklistReport.ts";
 import {
   attentionTeachers,
+  ATTENTION_GROUP_NAMES,
   COMPACT_LIST_SIZE,
   observerLevel,
   observerRatingIndex,
@@ -559,7 +560,7 @@ test("attention by observer rating: groups and reasons", () => {
   );
   assert.deepEqual(
     [byKey.get("t80")?.group, byKey.get("t80")?.reason],
-    ["B", "observer"],
+    ["C", "observer"],
   );
   assert.deepEqual(
     [byKey.get("t45")?.group, byKey.get("t45")?.reason],
@@ -586,6 +587,8 @@ test("attention: one observer of two decides, not the lesson mean", () => {
   // «Средний» уроку с итогом 70 и выше плюс урок ниже 70: группа Б по обеим причинам.
   const [b] = attentionTeachers([teacherOf("z", [observed(5, 65, 4, "z"), observed(6, 90, 3, "z")])]);
   assert.deepEqual([b.group, b.reason], ["B", "both"]);
+  // Ира, 12.12.2026: урок ниже 70 и расхождение с наблюдателем: группа Б, к повторяемости дописано.
+  assert.equal(b.repeat, "ниже порога 1 из 2 уроков и оценка наблюдателя ниже");
 });
 
 // Вторая плашка «наблюдатель: …» у посещения и урока (ТЗ 09.12.2026); вымышленные данные.
@@ -683,11 +686,11 @@ test("limiter variants: 9.3, 9.1 (old multi-answer), 4.2; not applicable item do
   assert.deepEqual(levelLimitCodes(withAnswers(base, { ...answered("4.2", "допускает предметные ошибки"), na: true })), []);
   assert.deepEqual(levelLimitCodes({ ...withAnswers(base, passive62), self: true }), []);
 });
-test("6.7: high by score, observer «средний», no limit: mismatch mark, group B by observer", () => {
+test("6.7: high by score, observer «средний», no limit: mismatch mark, group «Наблюдатель оценил ниже баллов»", () => {
   const v = { ...make(5, 80, 100, "t5"), rating: 3, ratingMapped: "Средний" };
   assert.equal(mismatchText(v), "расхождение: по баллам высокий, наблюдатель средний");
   const [t] = attentionTeachers([teacherOf("t5", [v])]);
-  assert.deepEqual([t.group, t.reasonText], ["B", "по оценке наблюдателя: средний"]);
+  assert.deepEqual([t.group, t.reasonText], ["C", "по оценке наблюдателя: средний"]);
   assert.equal(discrepancies([v]).filter((f) => f.type === "А").length, 1);
 });
 test("6.8: high by score, observer «низкий»: group A", () => {
@@ -707,7 +710,7 @@ test("6.9: «средний» by score, observer «высокий»: mismatch ma
 test("6.10: two observers «высокий» and «средний»: rule fires, reason names the observer", () => {
   const rows = [observed(8, 80, 4, "t8", "L8"), observed(9, 80, 3, "t8", "L8")];
   const [t] = attentionTeachers([teacherOf("t8", rows)]);
-  assert.equal(t.group, "B");
+  assert.equal(t.group, "C");
   assert.match(t.reasonText, /^по оценке наблюдателя: средний \(Наблюдатель 9/);
   const [lesson] = lessonObservations(rows);
   assert.match(mismatchText(lesson), /^расхождение \(Наблюдатель 9.*\): по баллам высокий, наблюдатель средний$/);
@@ -1227,4 +1230,25 @@ test("Вкладки блоков «Динамики»: короткие под�
     "6. Вовлечённость", "7. Воспитание", "8. Инструменты", "9. Коммуникация",
   ]);
   assert.equal(DYNAMICS_TAB_LABELS.length, 9);
+});
+
+/* ───── Группа «Наблюдатель оценил ниже баллов» (Ира, 12.12.2026) ───── */
+test("группа В: только расхождение с наблюдателем, третьей после А и Б; правило одно для очных и онлайн", () => {
+  for (const online of [false, true]) {
+    const v = (id: number, percent: number, rating: number, t: string, l = `L${id}`) => ({
+      ...observed(id, percent, rating, t, l),
+      online,
+    });
+    const result = attentionTeachers([
+      teacherOf("c1", [v(1, 90, 3, "c1"), v(2, 92, 5, "c1")]), // «средний» при очень высоком: В
+      teacherOf("b1", [v(3, 65, 4, "b1"), v(4, 90, 3, "b1")]), // ниже 70 и расхождение: Б
+      teacherOf("a1", [v(5, 60, 2, "a1")]), // средний итог ниже 70: А
+      teacherOf("a2", [v(6, 90, 2, "a2")]), // наблюдатель «низкий»: А, как раньше
+    ]);
+    assert.deepEqual(result.map((t) => [t.key, t.group]), [["a1", "A"], ["a2", "A"], ["b1", "B"], ["c1", "C"]]);
+    const c1 = result.find((t) => t.key === "c1")!;
+    assert.equal(ATTENTION_GROUP_NAMES[c1.group], "Наблюдатель оценил ниже баллов");
+    assert.equal(c1.repeat, "оценка наблюдателя ниже на 1 из 2 уроков");
+    assert.equal(result.find((t) => t.key === "b1")!.repeat, "ниже порога 1 из 2 уроков и оценка наблюдателя ниже");
+  }
 });
