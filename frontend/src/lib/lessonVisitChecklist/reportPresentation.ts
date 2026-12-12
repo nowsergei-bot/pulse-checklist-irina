@@ -15,8 +15,11 @@ import {
   REPORT_START,
   RUBRIC_ONLINE_VERSION,
   SECTION_NAMES,
+  reportClassKey,
   type DirectItem,
+  type ReportTeacher,
   type ReportVisit,
+  type TutorRecord,
 } from "./visitChecklistReport.ts";
 import type { LessonVisitDirectory } from "./types.ts";
 
@@ -1528,10 +1531,12 @@ export function onlineItemStats(
   rows: { id: number; online?: boolean; self: boolean }[],
   answersById: Map<number, Record<string, string | string[]>>,
   onlineSections: { questions: { id: string; code: string; text: string; type: string; options: string[] }[] }[] | undefined,
+  /** Какие пункты считать; по умолчанию 3.8-3.10 и 5.3.1, как в общей выгрузке. */
+  codes: string[] = ONLINE_ONLY_ITEM_CODES,
 ): OnlineItemStat[] {
   const questions = (onlineSections || [])
     .flatMap((s) => s.questions)
-    .filter((q) => ONLINE_ONLY_ITEM_CODES.includes(q.code));
+    .filter((q) => codes.includes(q.code) && q.options?.length);
   const online = rows.filter((v) => v.online && !v.self);
   return questions.map((q) => {
     const counts = new Map(q.options.map((o) => [o, 0]));
@@ -1929,7 +1934,7 @@ export const DYNAMICS_TAB_LABELS = [
   "Организация", "Цели", "Методика", "Предмет", "Результат",
   "Вовлечённость", "Воспитание", "Инструменты", "Коммуникация",
 ] as const;
-/** Разделы аналитики в навигации; «Динамика» последней и только при доступе (canViewDynamics). */
+/** Разделы аналитики в навигации; «Онлайн-уроки» перед «Динамикой», «Динамика» последней и только при доступе (canViewDynamics). */
 export function reportNavViews(canViewDynamics: boolean): [string, string][] {
   return [
     ["summary", "Сводка"],
@@ -1937,6 +1942,8 @@ export function reportNavViews(canViewDynamics: boolean): [string, string][] {
     ["departments", "Кафедры"],
     ["observers", "Наблюдатели"],
     ["criteria", "Критерии урока"],
+    // «Онлайн-уроки»: те же права, что у остальных вкладок аналитики.
+    ["online", "Онлайн-уроки"],
     ...(canViewDynamics ? ([["dynamics", "Динамика"]] as [string, string][]) : []),
   ];
 }
@@ -2512,4 +2519,167 @@ export function teacherPdfData(
     strengths,
     growth,
   };
+}
+
+/* ───────────── Вкладка «Онлайн-уроки» (ТЗ 12.12.2026) ───────────── */
+
+/** Разделы вкладки «Онлайн-уроки» (переключатель под фильтрами). */
+export const ONLINE_SECTIONS = [
+  ["lessons", "Уроки"],
+  ["teachers", "Учителя"],
+  ["criteria", "Критерии"],
+  ["tutor", "Тьюторские листы"],
+] as const;
+export type OnlineSection = (typeof ONLINE_SECTIONS)[number][0];
+export function onlineSectionFor(raw: string | null): OnlineSection {
+  return ONLINE_SECTIONS.some(([id]) => id === raw) ? (raw as OnlineSection) : "lessons";
+}
+
+const normText = (s: string) => s.trim().toLocaleLowerCase("ru").replace(/ё/g, "е").replace(/\s+/g, " ");
+
+/**
+ * Тьюторский лист к онлайн-уроку: тот же учитель, дата и класс. Если таких уроков несколько
+ * (разные предметы), берётся урок того же предмета; неоднозначный лист остаётся без ссылки.
+ */
+export function tutorLessonFor(record: TutorRecord, lessons: ReportVisit[]): ReportVisit | null {
+  if (!record.teacher || !record.date || !record.className) return null;
+  const key = reportPersonKey(record.teacher),
+    cls = reportClassKey(record.className);
+  const same = lessons.filter(
+    (l) => l.online && !l.self && l.teacherKey === key && l.date === record.date && reportClassKey(l.className) === cls,
+  );
+  if (same.length === 1) return same[0];
+  const bySubject = same.filter((l) => normText(l.subject) === normText(record.subject));
+  return bySubject.length === 1 ? bySubject[0] : null;
+}
+
+/** Связи листов с уроками: лист → урок (id первого наблюдения урока) и урок → листы. */
+export function linkTutorSheets(records: TutorRecord[], visits: ReportVisit[]) {
+  const lessons = lessonObservations(visits.filter((v) => v.online && !v.self));
+  const lessonOf = new Map<number, ReportVisit>();
+  const sheetsOf = new Map<string, TutorRecord[]>();
+  const lessonKey = (l: ReportVisit) => l.pairKey || `response:${l.id}`;
+  for (const r of records) {
+    const lesson = tutorLessonFor(r, lessons);
+    if (!lesson) continue;
+    lessonOf.set(r.id, lesson);
+    sheetsOf.set(lessonKey(lesson), [...(sheetsOf.get(lessonKey(lesson)) || []), r]);
+  }
+  return {
+    lessonOf,
+    /** Листы урока (или любого его наблюдения). */
+    sheetsFor: (v: ReportVisit) => sheetsOf.get(lessonKey(v)) || [],
+  };
+}
+
+export type OnlineTeacherRow = {
+  key: string;
+  name: string;
+  department: string;
+  lessons: number;
+  /** Средний итог в % (равный вес уроков учителя), null без полных итогов. */
+  average: number | null;
+  /** Самая низкая оценка наблюдателя (1…5) и дата урока. */
+  lowest: { value: number; label: string; date: string } | null;
+};
+/** «Учителя» вкладки «Онлайн-уроки»: одна строка на учителя, только по онлайн-урокам (rows уже отобраны). */
+export function onlineTeacherRows(rows: ReportVisit[], teachers: ReportTeacher[]): OnlineTeacherRow[] {
+  const online = rows;
+  const keys = [...new Set(online.filter((v) => !v.self).map((v) => v.teacherKey))];
+  return keys
+    .map((key) => {
+      const own = online.filter((v) => v.teacherKey === key);
+      const person = teachers.find((t) => t.key === key);
+      const first = own.find((v) => !v.self)!;
+      const observer = observerLevel(own);
+      return {
+        key,
+        name: person?.name || first.teacher,
+        department: person?.department || first.department,
+        lessons: lessonObservations(own).length,
+        average: schoolAverage(own),
+        lowest: observer
+          ? { value: observer.lowest, label: LEVELS[observer.lowest - 1], date: observer.lowestDate }
+          : null,
+      };
+    })
+    .sort(
+      (a, b) =>
+        (b.average ?? -1) - (a.average ?? -1) || a.name.localeCompare(b.name, "ru"),
+    );
+}
+
+export type OnlineCriterionRow = { code: string; title: string; max: number; value: number | null; count: number };
+export type OnlineCriteriaBlock = { code: string; title: string; items: OnlineCriterionRow[] };
+/**
+ * «Критерии» вкладки «Онлайн-уроки»: средние по оцениваемым пунктам онлайн-формы, по блокам формы.
+ * Считаются только чек-листы, заполненные по онлайн-форме; «не применимо» (например, 10.1 не на русском,
+ * математике или английском) в среднее не входит.
+ */
+export function onlineCriteriaBlocks(
+  lessons: ReportVisit[],
+  onlineSections: { code?: string; title?: string; questions: { id: string; code: string; text: string }[] }[] | undefined,
+): OnlineCriteriaBlock[] {
+  const scored = lessons.filter((v) => v.score.items[0]?.version === RUBRIC_ONLINE_VERSION);
+  return (onlineSections || [])
+    .map((section, index) => ({
+      code: section.code || String(index + 1),
+      title: section.title || "",
+      items: section.questions
+        .map((q) => {
+          const values = scored.flatMap((v) =>
+            v.score.items.filter((i) => i.sourceId === q.id && i.value != null && !i.na),
+          );
+          const any = scored.flatMap((v) => v.score.items.filter((i) => i.sourceId === q.id));
+          return any.length || scored.length === 0
+            ? { code: q.code, title: q.text, max: any[0]?.max ?? 0, value: mean(values.map((i) => i.value)), count: values.length }
+            : null;
+        })
+        .filter((x): x is OnlineCriterionRow => x != null && x.max > 0),
+    }))
+    .filter((b) => b.items.length);
+}
+
+/** Короткие ответы тьюторского листа 1.1-1.4 по порядку вариантов формы. */
+export const TUTOR_SHORT_ANSWERS: Record<string, string[]> = {
+  "1.1": ["у всех / большинства", "частично", "выкл. у большинства", "выкл. у всех"],
+  "1.2": ["в кадре, рабочая поза", "поза расслабленная", "частично вне кадра", "вне кадра"],
+  "1.3": ["опрятный", "есть замечания", "неопрятный", "оценить невозможно"],
+  "1.4": ["чёткое", "недостаточное / размытое", "оценить невозможно"],
+};
+export function tutorShortAnswer(
+  code: string,
+  answer: string,
+  options: string[] | undefined,
+): string {
+  const index = (options || []).findIndex((o) => normText(o) === normText(answer));
+  return (index >= 0 && TUTOR_SHORT_ANSWERS[code]?.[index]) || answer;
+}
+
+/** Сводка тьюторских листов по 1.1: «включены у всех / большинства», «частично», «выключены у большинства / у всех». */
+export function tutorCameraSummary(records: TutorRecord[], options: string[] | undefined) {
+  const at = (r: TutorRecord) =>
+    (options || []).findIndex((o) => normText(o) === normText(r.score.items.find((i) => i.code === "1.1")?.answer || ""));
+  const indexes = records.map(at);
+  return {
+    total: records.length,
+    on: indexes.filter((i) => i === 0).length,
+    partly: indexes.filter((i) => i === 1).length,
+    off: indexes.filter((i) => i === 2 || i === 3).length,
+  };
+}
+
+/** Фильтры вкладки для тьюторских листов: период, кафедра (по учителю), поиск по ФИО учителя или тьютора. */
+export function filterTutorSheets(
+  records: TutorRecord[],
+  filter: { from?: string | null; to?: string | null; department?: string; search?: string; departmentOf: (r: TutorRecord) => string },
+): TutorRecord[] {
+  const search = (filter.search || "").toLocaleLowerCase("ru");
+  return records.filter(
+    (r) =>
+      (!filter.from || (r.date && r.date >= filter.from)) &&
+      (!filter.to || (r.date && r.date <= filter.to)) &&
+      (!filter.department || filter.departmentOf(r) === filter.department) &&
+      (!search || `${r.teacher} ${r.tutor}`.toLocaleLowerCase("ru").includes(search)),
+  );
 }

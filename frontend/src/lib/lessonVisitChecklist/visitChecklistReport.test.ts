@@ -2009,3 +2009,175 @@ test("тест 8: чек-лист тьютора: 12 из 12 = 100; 1.3 и 1.4 �
   assert.equal(alone.teachers.find((t) => t.key === reportPersonKey("Иванова Анна Ивановна"))!.visits.length, 1);
   assert.equal(alone.visits[0].score.total, 100);
 });
+
+// ---- Вкладка «Онлайн-уроки» (ТЗ 12.12.2026): вымышленные учителя, тьюторы и ответы. ----
+import {
+  reportNavViews as navViews12,
+  reportViewFor as viewFor12,
+  linkTutorSheets,
+  tutorLessonFor,
+  onlineTeacherRows,
+  onlineCriteriaBlocks,
+  tutorCameraSummary,
+  tutorShortAnswer,
+  filterTutorSheets,
+  onlineSectionFor,
+  schoolAverage as schoolAverage12,
+} from "./reportPresentation.ts";
+import { ONLINE_DESCRIPTIVE_CODES } from "./visitChecklistReport.ts";
+
+const at12 = new Date("2026-12-20T12:00:00Z");
+const offline12 = (id: number, teacher = "b"): LessonVisitResponseRow => ({
+  id,
+  created_at: "2026-12-10",
+  general: { teacher_id: teacher, visit_date: "2026-12-08", visit_format: "очно", subject: "История", class_name: "9А", visitor_name: "Петров Пётр Петрович" },
+  answers: maxAnswersV41(),
+});
+const tutorRow12 = (id: number, general: Record<string, string>, over: Record<string, string> = {}): LessonVisitResponseRow => ({
+  id,
+  created_at: "",
+  general: { visit_date: "2026-12-08", class_name: "71", subject: "Английский язык", teacher_id: "a", tutor_name: "Тьютор Один", visit_format: "онлайн (подключение к трансляции)", ...general },
+  answers: tutorAnswers(over),
+});
+
+test("онлайн 1: вкладка «Онлайн-уроки» после «Критерии урока» видна и без доступа к «Динамике»; reportView=online открывается", () => {
+  for (const dyn of [true, false]) {
+    const ids = navViews12(dyn).map(([id]) => id);
+    assert.equal(ids[ids.indexOf("criteria") + 1], "online");
+    assert.equal(navViews12(dyn).find(([id]) => id === "online")![1], "Онлайн-уроки");
+    assert.equal(viewFor12("online", dyn), "online");
+  }
+  assert.equal(onlineSectionFor("tutor"), "tutor");
+  assert.equal(onlineSectionFor("что-то"), "lessons");
+});
+
+test("онлайн 2: в разделах только онлайн-уроки, очные не попадают", () => {
+  const rows = [onlineResponse(1, "онлайн (подключение к трансляции)"), onlineResponse(2, "просмотр записи"), offline12(3), offline12(4, "a")];
+  const report = buildLessonReport(rows, formAll, directory, at12);
+  const online = selectReportRows(report.visits, { format: "online" });
+  const lessons = lessonObservations(online);
+  assert.deepEqual(lessons.map((l) => l.id).sort(), [1, 2]);
+  const teachers = onlineTeacherRows(online, report.teachers);
+  assert.deepEqual(teachers.map((t) => t.name), ["Иванова Анна Ивановна"]);
+  assert.equal(teachers[0].lessons, 2);
+  assert.equal(teachers[0].average, 100);
+  assert.equal(teachers[0].lowest!.label, "Очень высокий");
+  // Очный урок того же учителя не входит ни в число уроков, ни в средний итог.
+  assert.equal(schoolAverage12(online.filter((v) => v.teacherKey === teachers[0].key)), 100);
+  const blocks = onlineCriteriaBlocks(lessons, formAll.onlineSections);
+  assert.ok(blocks.every((b) => b.items.every((i) => i.count <= 2)));
+});
+
+test("онлайн 3: на «Критериях урока» нет блока онлайн-пунктов, он на вкладке «Онлайн-уроки»", () => {
+  const src = readFileSync(new URL("../../components/VisitChecklistReportDashboard.tsx", import.meta.url), "utf8");
+  const criteriaBranch = src.slice(src.indexOf(') : view === "criteria" ? ('), src.indexOf(') : view === "priorities" ? ('));
+  assert.ok(criteriaBranch.length > 0 && !criteriaBranch.includes("renderOnlineItems"));
+  assert.ok(src.includes("renderOnlineItems(onlineDescriptive"));
+  // Неоцениваемые пункты: ресурсы 3.8-3.10, 5.3.1 и другие, без общей оценки 11.x.
+  for (const code of ["3.8", "3.9", "3.10", "5.3.1"]) assert.ok(ONLINE_DESCRIPTIVE_CODES.includes(code));
+  assert.ok(!ONLINE_DESCRIPTIVE_CODES.some((c) => c.startsWith("11.")));
+});
+
+test("онлайн 4: максимум баллов онлайн-урока из онлайн-формы", () => {
+  const report = buildLessonReport(
+    [onlineResponse(1, "онлайн (подключение к трансляции)"), onlineResponse(2, "онлайн (подключение к трансляции)", { subject: "История" })],
+    formAll,
+    directory,
+    at12,
+  );
+  const [english, history] = report.visits;
+  assert.equal(english.score.max, 100);
+  assert.equal(english.score.items[0].version, RUBRIC_ONLINE_VERSION);
+  // История: 10.1 онлайн-формы не учитывается, максимум 98.
+  assert.equal(history.score.max, 98);
+  const blocks = onlineCriteriaBlocks(lessonObservations(report.visits), formAll.onlineSections);
+  const item = (code: string) => blocks.flatMap((b) => b.items).find((i) => i.code === code)!;
+  const rubricMax = (code: string) => onlineCriteria.find((c) => c.code === code) as unknown as { max_score: number };
+  for (const code of ["4.2", "5.3.2", "6.2", "10.1"]) assert.equal(item(code).max, rubricMax(code).max_score);
+  assert.equal(blocks[0].title, "Организационный блок");
+});
+
+test("онлайн 5: тьюторский лист связывается с уроком по учителю, дате и классу; лист без пары без ссылки и без ошибки", () => {
+  const report = buildLessonReport(
+    [onlineResponse(1, "онлайн (подключение к трансляции)"), offline12(3, "a")],
+    formAll,
+    directory,
+    at12,
+  );
+  const sheets = tutorRecords(
+    [
+      tutorRow12(10, {}),
+      tutorRow12(11, { class_name: "8Б" }),
+      tutorRow12(12, { visit_date: "2026-12-09" }),
+      tutorRow12(13, { teacher_id: "b" }),
+      tutorRow12(14, { teacher_id: "", class_name: "" }),
+    ],
+    tutorForm,
+    directory,
+  );
+  const links = linkTutorSheets(sheets, report.visits);
+  assert.equal(links.lessonOf.get(10)!.id, 1);
+  for (const id of [11, 12, 13, 14]) assert.equal(links.lessonOf.has(id), false);
+  assert.deepEqual(links.sheetsFor(report.visits.find((v) => v.id === 1)!).map((s) => s.id), [10]);
+  // Очный урок с тем же учителем, датой и классом листом тьютора не связывается.
+  const offlineSheet = tutorRecords([tutorRow12(15, { class_name: "9А", subject: "История" })], tutorForm, directory)[0];
+  assert.equal(tutorLessonFor(offlineSheet, lessonObservations(report.visits)), null);
+  // Два онлайн-урока одного класса в день: лист берёт урок того же предмета.
+  const two = buildLessonReport(
+    [onlineResponse(1, "онлайн (подключение к трансляции)"), onlineResponse(2, "онлайн (подключение к трансляции)", { class_name: "71", subject: "Алгебра" })],
+    formAll,
+    directory,
+    at12,
+  );
+  assert.equal(tutorLessonFor(sheets[sheets.findIndex((s) => s.id === 10)], lessonObservations(two.visits))!.id, 1);
+});
+
+test("онлайн 6: 10.1 (домашнее задание) учитывается только для русского, математики и английского", () => {
+  const report = buildLessonReport(
+    [
+      onlineResponse(1, "онлайн (подключение к трансляции)"),
+      onlineResponse(2, "онлайн (подключение к трансляции)", { subject: "История" }),
+      onlineResponse(3, "онлайн (подключение к трансляции)", { subject: "Русский язык" }),
+      onlineResponse(4, "онлайн (подключение к трансляции)", { subject: "Математика" }),
+      onlineResponse(5, "онлайн (подключение к трансляции)", { subject: "Биология" }),
+    ],
+    formAll,
+    directory,
+    at12,
+  );
+  const item = onlineCriteriaBlocks(lessonObservations(report.visits), formAll.onlineSections)
+    .flatMap((b) => b.items)
+    .find((i) => i.code === "10.1")!;
+  assert.equal(item.count, 3);
+  assert.equal(item.value, 2);
+  assert.ok(["Русский язык", "Математика", "Английский язык"].every((s) => ONLINE_HOMEWORK_SUBJECTS.includes(s)));
+});
+
+test("онлайн 7: сводка листов по камерам, короткие ответы, фильтры вкладки", () => {
+  const sheets = tutorRecords(
+    [
+      tutorRow12(10, {}),
+      tutorRow12(11, { tutor_name: "Тьютор Два" }, { "1.1": "камеры включены частично" }),
+      tutorRow12(12, { visit_date: "2026-12-01" }, { "1.1": "камеры выключены у всех" }),
+      tutorRow12(13, {}, { "1.1": "камеры выключены у большинства" }),
+    ],
+    tutorForm,
+    directory,
+  );
+  const options = tutorForm.sections[0].questions.find((q) => q.code === "1.1")!.options;
+  assert.deepEqual(tutorCameraSummary(sheets, options), { total: 4, on: 1, partly: 1, off: 2 });
+  assert.equal(tutorShortAnswer("1.1", "камеры включены частично", options), "частично");
+  assert.equal(tutorShortAnswer("1.1", "свой ответ", options), "свой ответ");
+  const departmentOf = () => "Математика";
+  assert.equal(filterTutorSheets(sheets, { from: "2026-12-05", to: "2026-12-31", departmentOf }).length, 3);
+  assert.equal(filterTutorSheets(sheets, { search: "тьютор два", departmentOf }).length, 1);
+  assert.equal(filterTutorSheets(sheets, { department: "Химия", departmentOf }).length, 0);
+});
+
+test("онлайн 8: остальные вкладки считают как раньше (выборка «Все», онлайн-пункты общей выгрузки)", () => {
+  const rows = [onlineResponse(1, "онлайн (подключение к трансляции)"), offline12(3), offline12(4, "a")];
+  const report = buildLessonReport(rows, formAll, directory, at12);
+  assert.equal(lessonObservations(selectReportRows(report.visits, {})).length, 3);
+  const stats = onlineItemStats(report.visits, new Map(rows.map((r) => [r.id, r.answers])), formAll.onlineSections);
+  assert.deepEqual(stats.map((s) => s.code), ["3.8", "3.9", "3.10", "5.3.1"]);
+});

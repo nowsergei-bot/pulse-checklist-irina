@@ -1497,3 +1497,26 @@ button.vcr-dyn-cell--link:focus-visible {
 .vcr-dyn-howto b {
   color: #1f2933;
 }
+/* Вкладка «Онлайн-уроки»: значок тьюторского листа у урока и строки листов, открывающиеся щелчком. */
+.vcr-chip--tutor {
+  margin-left: 8px;
+  padding: 2px 10px;
+  font-size: 13px;
+  border: 1.5px solid #8fb3b3;
+  background: #eef4f3;
+  color: #3b6464;
+  cursor: pointer;
+  vertical-align: middle;
+}
+.vcr-chip--tutor:hover {
+  background: #dfeceb;
+}
+.vcr-row-link {
+  cursor: pointer;
+}
+.vcr-row-link:hover td {
+  background: #faf7f6;
+}
+.vcr-tutor-sheet dl {
+  margin-top: 0.5rem;
+}

@@ -1111,7 +1111,7 @@ test("PDF: «Над чем стоит работать» = все пункты �
 
 test("Вкладка 1: «Динамика» последней только при доступе; reportView=dynamics без доступа открывает «Сводку»", () => {
   assert.deepEqual(reportNavViews(true).map(([id]) => id), [
-    "summary", "teachers", "departments", "observers", "criteria", "dynamics",
+    "summary", "teachers", "departments", "observers", "criteria", "online", "dynamics",
   ]);
   assert.equal(reportNavViews(true).at(-1)![1], "Динамика");
   assert.ok(!reportNavViews(false).some(([id]) => id === "dynamics"));

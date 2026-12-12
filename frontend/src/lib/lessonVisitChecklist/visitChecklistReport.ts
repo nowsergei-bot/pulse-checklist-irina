@@ -214,6 +214,12 @@ const onlineHomeworkRule = rubricV41.online.auto_exceptions.find(
 ) as { subjects?: string[] } | undefined;
 /** Предметы, на которых в онлайн-чек-листе учитывается 10.1 (на остальных пункт не учитывается). */
 export const ONLINE_HOMEWORK_SUBJECTS: string[] = onlineHomeworkRule?.subjects || [];
+/** Неоцениваемые пункты онлайн-формы с вариантами ответа (ресурсы 3.8-3.10, 5.3.1 и др.), без общей оценки 11.x. */
+export const ONLINE_DESCRIPTIVE_CODES: string[] = (
+  rubricV41.online.criteria as unknown as { code: string; kind: string }[]
+)
+  .filter((c) => c.kind === "descriptive" && !c.code.startsWith("11."))
+  .map((c) => c.code);
 type FormRule = {
   rule_id: string;
   score?: number;

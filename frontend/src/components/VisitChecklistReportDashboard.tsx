@@ -23,10 +23,22 @@ import {
   responseEditInitial,
   responseEditVersions,
   RUBRIC_V41_VERSION,
+  ONLINE_DESCRIPTIVE_CODES,
+  tutorRecords,
+  type TutorRecord,
 } from "../lib/lessonVisitChecklist/visitChecklistReport";
+import { TUTOR_FORM_TOKEN } from "../lib/lessonVisitChecklist/publicForm";
 import {
   COMPACT_LIST_SIZE,
   DISCREPANCY_NAMES,
+  ONLINE_SECTIONS,
+  onlineSectionFor,
+  linkTutorSheets,
+  onlineTeacherRows,
+  onlineCriteriaBlocks,
+  tutorShortAnswer,
+  tutorCameraSummary,
+  filterTutorSheets,
   LEVEL_COLORS,
   levelCellStyle,
   levelOutlineStyle,
@@ -128,6 +140,8 @@ import { PDF_CARD_KEEP_TOGETHER_CLASS } from "../lib/pdf/captureElementToPdfA4";
 import {
   editLessonVisitResponse,
   getLessonVisitSelfLinks,
+  getPublicLessonVisitForm,
+  listLessonVisitResponses,
   saveLessonVisitSelfLink,
   type VisitReportPdfAccess,
 } from "../api/visitChecklist";
@@ -158,6 +172,11 @@ type Props = {
   canViewDynamics?: boolean;
   /** Сервер открыл PDF «Отчёт по уроку» и «Сводка по педагогу» (ТЗ 10.12.2026); departments = null: все кафедры. */
   reportPdf?: VisitReportPdfAccess;
+  /**
+   * Чек-листы тьютора для вкладки «Онлайн-уроки». Не передано: загружаются сами (сервер отдаёт их
+   * только группе аналитики); null: недоступны.
+   */
+  tutorData?: { rows: LessonVisitResponseRow[]; checklist: LessonVisitChecklistConfig } | null;
 };
 const dateText = (date: string) =>
   date ? date.split("-").reverse().join(".") : "Дата не указана";
@@ -2053,6 +2072,7 @@ export default function VisitChecklistReportDashboard({
   onResponseEdited,
   canViewDynamics = false,
   reportPdf,
+  tutorData,
 }: Props) {
   const [editingId, setEditingId] = useState<number | null>(null);
   const responseById = useMemo(() => new Map(responses.map((r) => [r.id, r])), [responses]);
@@ -2124,6 +2144,38 @@ export default function VisitChecklistReportDashboard({
   const view = reportViewFor(params.get("reportView"), canViewDynamics),
     teacher = params.get("reportTeacher"),
     lessonId = params.get("reportLesson");
+  // Чек-листы тьютора нужны вкладке «Онлайн-уроки» и карточке урока; загружаются один раз.
+  const needTutor = view === "online" || Boolean(lessonId);
+  const [loadedTutor, setLoadedTutor] = useState<Props["tutorData"]>(undefined);
+  useEffect(() => {
+    if (tutorData !== undefined || loadedTutor !== undefined || !needTutor) return;
+    let active = true;
+    void (async () => {
+      try {
+        const form = await getPublicLessonVisitForm(TUTOR_FORM_TOKEN);
+        const tutorRows = await listLessonVisitResponses(form.project.id);
+        if (active) setLoadedTutor({ rows: tutorRows, checklist: form.checklist });
+      } catch {
+        // Нет доступа или проекта тьютора: вкладка работает без листов.
+        if (active) setLoadedTutor(null);
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, [tutorData, loadedTutor, needTutor]);
+  const tutorSource = tutorData !== undefined ? tutorData : loadedTutor;
+  const tutorAll = useMemo(
+    () => (tutorSource ? tutorRecords(tutorSource.rows, tutorSource.checklist, directory) : []),
+    [tutorSource, directory],
+  );
+  const tutorQuestions = useMemo(
+    () => (tutorSource?.checklist.sections || []).flatMap((s) => s.questions || []),
+    [tutorSource],
+  );
+  const tutorLinks = useMemo(() => linkTutorSheets(tutorAll, report.visits), [tutorAll, report.visits]);
+  const tutorId = params.get("reportTutor");
+  const onlineSection = onlineSectionFor(params.get("onlineSection"));
   const period = params.get("reportPeriod") || "week",
     from = params.get("reportFrom") || report.week.start,
     to = params.get("reportTo") || report.week.end;
@@ -2183,12 +2235,14 @@ export default function VisitChecklistReportDashboard({
   const resultGroup = params.get("reportGroup") || "all";
   // Карточки, открытые с вкладки «Динамика»: скрытые там «Период», «Формат» и «Тип итога» не действуют.
   const fromDynamics = view === "dynamics";
+  // «Онлайн-уроки»: только онлайн-уроки, фильтр «Формат» на вкладке скрыт.
+  const onlineList = view === "online" && !teacher && !lessonId;
   const scoped = selectReportRows(report.visits, {
     department,
     teacher,
     search,
     group: fromDynamics ? "all" : resultGroup,
-    format: fromDynamics ? "" : visitFormat,
+    format: fromDynamics ? "" : onlineList ? "online" : visitFormat,
   });
   const periodRows =
     period === "all" || fromDynamics
@@ -2378,6 +2432,34 @@ export default function VisitChecklistReportDashboard({
     checklist.onlineSections,
   );
   const onlineItemsAnswered = onlineItems.some((i) => i.answered > 0);
+  // Вкладка «Онлайн-уроки»: учителя, критерии онлайн-формы и тьюторские листы в фильтрах вкладки.
+  const onlineTeachers = view === "online" ? onlineTeacherRows(rows, report.teachers) : [];
+  const onlineBlocks = view === "online" ? onlineCriteriaBlocks(lessons, checklist.onlineSections) : [];
+  const onlineDescriptive =
+    view === "online"
+      ? onlineItemStats(
+          rows,
+          new Map(responses.map((r) => [r.id, r.answers])),
+          checklist.onlineSections,
+          ONLINE_DESCRIPTIVE_CODES,
+        )
+      : [];
+  const tutorDepartment = (r: TutorRecord) =>
+    tutorLinks.lessonOf.get(r.id)?.department ||
+    report.teachers.find((t) => t.key === reportPersonKey(r.teacher))?.department ||
+    "";
+  const tutorShown = filterTutorSheets(tutorAll, {
+    from: period === "all" ? null : from,
+    to: period === "all" ? null : to,
+    department,
+    search,
+    departmentOf: tutorDepartment,
+  });
+  const tutorSummary = tutorCameraSummary(
+    tutorShown,
+    tutorQuestions.find((q) => q.code === "1.1")?.options,
+  );
+  const selectedTutor = tutorId ? tutorAll.find((r) => String(r.id) === tutorId) : undefined;
   // Переход из «Зон роста» сводки директора: уроки, где пункт набран не полностью, сначала самые слабые.
   const criterionQuestion = criterionCode
     ? checklist.sections
@@ -2400,6 +2482,7 @@ export default function VisitChecklistReportDashboard({
     rows: rows.filter((v) => !v.self && v.visitor === name),
   }));
   const detail = Boolean(teacher || lessonId);
+  const tutorOpen = view === "online" && !detail && Boolean(selectedTutor);
   // «Динамика»: своя ось времени; «Кафедра», «Подразделение» и «Поиск по ФИО» действуют, период и формат нет.
   const dynamicsArgs = () => ({
     visits: report.visits,
@@ -2428,12 +2511,21 @@ export default function VisitChecklistReportDashboard({
         .sort((a, b) => a.date.localeCompare(b.date)),
     };
   })();
-  const subScreen = detail || Boolean(dynamicsList);
+  const subScreen = detail || Boolean(dynamicsList) || tutorOpen;
   const openDynamicsCell = (teacherKey: string, p: DynamicsPeriod, cell: DynamicsCell) => {
     const action = dynamicsCellAction(cell);
     if (action && "lesson" in action) update({ reportLesson: String(action.lesson), reportTeacher: null });
     else if (action) update({ dynTeacher: teacherKey, dynCell: p.id });
   };
+  // Карточка учителя: строка «Онлайн-уроков: N · средний итог X» со ссылкой на вкладку «Онлайн-уроки».
+  const teacherOnline = (() => {
+    if (!teacher || lessonId) return null;
+    const own = rows.filter((v) => !v.self && v.online);
+    const count = lessonObservations(own).length;
+    if (!count) return null;
+    const name = report.teachers.find((t) => t.key === teacher)?.name || own[0].teacher;
+    return { count, average: schoolAverage(own), name };
+  })();
   // «Динамика по модулям» в карточке учителя: та же dynamicsTable по одному учителю, без фильтров страницы.
   const teacherDynamics = (() => {
     if (!canViewDynamics || !teacher || lessonId) return null;
@@ -2497,6 +2589,8 @@ export default function VisitChecklistReportDashboard({
   }
   const heading = selectedLesson
     ? lessonText(selectedLesson)
+    : tutorOpen
+      ? "Тьюторский лист"
     : dynamicsList
       ? dynamicsList.title
     : teacher
@@ -2517,6 +2611,7 @@ export default function VisitChecklistReportDashboard({
             not_visited: "Не посещены за период",
             self_analyses: "Самоанализы",
             lessons: "Уроки",
+            online: "Онлайн-уроки",
             dynamics: "Динамика",
           } as Record<string, string>
         )[view] || "Сводка";
@@ -2530,6 +2625,7 @@ export default function VisitChecklistReportDashboard({
     itemCode = "",
     withSelf = true,
     withEdit = false,
+    withTutor = false,
   ) => (
     <Table
       headers={[
@@ -2548,7 +2644,21 @@ export default function VisitChecklistReportDashboard({
         );
         return (
           <tr key={v.id}>
-            <td>{lessonLink(v)}</td>
+            <td>
+              {lessonLink(v)}
+              {withTutor &&
+                tutorLinks.sheetsFor(v).map((sheet) => (
+                  <button
+                    key={sheet.id}
+                    type="button"
+                    className="vcr-chip vcr-chip--tutor"
+                    title="Тьюторский лист к этому уроку"
+                    onClick={() => update({ reportTutor: String(sheet.id) })}
+                  >
+                    тьютор
+                  </button>
+                ))}
+            </td>
             <td>{v.department}</td>
             <td>{shortName(v.visitor)}</td>
             {itemCode && <td>{itemScoreText(v, itemCode)}</td>}
@@ -2659,11 +2769,11 @@ export default function VisitChecklistReportDashboard({
       ))}
     </Table>
   );
-  const renderOnlineItems = () => (
-    <section style={{ marginTop: "1.25rem" }} aria-label="Пункты онлайн-чек-листа">
-      <h3>Пункты онлайн-чек-листа (только онлайн-уроки)</h3>
+  const renderOnlineItems = (list: typeof onlineItems, title: string) => (
+    <section style={{ marginTop: "1.25rem" }} aria-label={title}>
+      <h3>{title}</h3>
       <Table headers={["Пункт", "Вариант", "Чек-листов", "Доля"]}>
-        {onlineItems.flatMap((item) =>
+        {list.flatMap((item) =>
           item.options.map((o, index) => (
             <tr key={`${item.code}-${o.label}`}>
               <td>{index === 0 ? `${item.code} ${item.title}` : ""}</td>
@@ -2675,6 +2785,202 @@ export default function VisitChecklistReportDashboard({
         )}
       </Table>
     </section>
+  );
+  const tutorAnswerOptions = (code: string) => tutorQuestions.find((q) => q.code === code)?.options;
+  const tutorAnswerCodes = ["1.1", "1.2", "1.3", "1.4"];
+  /** Тьюторский лист целиком: ответы, замечания 1.5; ссылка на чек-лист наблюдателя, если урок найден. */
+  const renderTutorSheet = (r: TutorRecord, withLessonLink: boolean) => {
+    const lesson = tutorLinks.lessonOf.get(r.id);
+    return (
+      <section className="vcr-panel vcr-tutor-sheet" key={r.id} aria-label="Тьюторский лист">
+        <h3>
+          Тьюторский лист · {dateText(r.date)} · {r.className} · {r.subject}
+        </h3>
+        <p>
+          Учитель: {r.teacher || "не указан"} · Тьютор: {r.tutor || "не указан"}
+          {r.format ? ` · ${r.format}` : ""}
+        </p>
+        {withLessonLink &&
+          (lesson ? (
+            <p>
+              <button
+                type="button"
+                className="vcr-link"
+                onClick={() => update({ reportLesson: String(lesson.id), reportTutor: null })}
+              >
+                Чек-лист наблюдателя по этому уроку
+              </button>
+            </p>
+          ) : (
+            <p className="vcr-note">Онлайн-урок с тем же учителем, датой и классом не найден.</p>
+          ))}
+        <dl className="vcr-evidence">
+          {r.score.items.map((i) => (
+            <div key={i.code}>
+              <dt>
+                {i.code} {i.title}
+              </dt>
+              <dd>{i.answer || "Нет ответа"}</dd>
+            </div>
+          ))}
+          <div>
+            <dt>1.5 Замечания</dt>
+            <dd>{r.remarks || "Замечаний нет"}</dd>
+          </div>
+        </dl>
+        {r.recordLink && (
+          <p>
+            <a href={r.recordLink} target="_blank" rel="noreferrer">
+              Запись урока
+            </a>
+          </p>
+        )}
+      </section>
+    );
+  };
+  const renderTutorTable = (list: TutorRecord[]) => (
+    <Table
+      headers={["Дата урока", "Класс", "Предмет", "Учитель", "Тьютор", ...tutorAnswerCodes, "Замечания"]}
+    >
+      {list.map((r) => (
+        <tr
+          key={r.id}
+          className="vcr-row-link"
+          tabIndex={0}
+          onClick={() => update({ reportTutor: String(r.id) })}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") update({ reportTutor: String(r.id) });
+          }}
+        >
+          <td>
+            <button type="button" className="vcr-link" onClick={() => update({ reportTutor: String(r.id) })}>
+              {dateText(r.date)}
+            </button>
+          </td>
+          <td>{r.className}</td>
+          <td>{r.subject}</td>
+          <td>{r.teacher ? shortName(r.teacher) : "не указан"}</td>
+          <td>{r.tutor ? shortName(r.tutor) : ""}</td>
+          {tutorAnswerCodes.map((code) => {
+            const item = r.score.items.find((i) => i.code === code);
+            return (
+              <td key={code} title={item?.answer}>
+                {item?.answer ? tutorShortAnswer(code, item.answer, tutorAnswerOptions(code)) : "нет ответа"}
+              </td>
+            );
+          })}
+          <td>{r.remarks ? <span title={r.remarks} aria-label="Есть замечания">💬</span> : ""}</td>
+        </tr>
+      ))}
+    </Table>
+  );
+  const renderOnline = () => (
+    <>
+      {onlineSection === "lessons" ? (
+        filteredLessons.length ? (
+          renderLessons(paged(filteredLessons), "", true, true, true)
+        ) : (
+          <Empty />
+        )
+      ) : onlineSection === "teachers" ? (
+        onlineTeachers.length ? (
+          <Table
+            headers={[
+              "Учитель",
+              "Кафедра",
+              "Онлайн-уроков",
+              "Средний итог",
+              "Самая низкая оценка наблюдателя",
+            ]}
+          >
+            {paged(onlineTeachers).map((t) => (
+              <tr key={t.key}>
+                <td>
+                  <button className="vcr-link" onClick={() => update({ reportTeacher: t.key })}>
+                    {shortName(t.name)}
+                  </button>
+                </td>
+                <td>{t.department}</td>
+                <td>{t.lessons}</td>
+                <td>
+                  {t.average == null ? (
+                    "Нет полных итогов"
+                  ) : (
+                    <ScoreLevel text={`${displayScore(t.average)} из 100`} percent={t.average} />
+                  )}
+                </td>
+                <td>{t.lowest ? `${t.lowest.label} · ${dateText(t.lowest.date)}` : "нет оценки"}</td>
+              </tr>
+            ))}
+          </Table>
+        ) : (
+          <Empty />
+        )
+      ) : onlineSection === "criteria" ? (
+        <>
+          {onlineBlocks.length ? (
+            <Table headers={["Пункт", "Средний балл", "Оценённых уроков"]}>
+              {onlineBlocks.map((block) => (
+                <Fragment key={block.code}>
+                  <tr className="vcr-group-row">
+                    <th colSpan={3} scope="colgroup">
+                      {block.code}. {block.title}
+                    </th>
+                  </tr>
+                  {block.items.map((c) => (
+                    <tr key={c.code}>
+                      <td>
+                        {c.code} {c.title.replace(/\.$/, "")}
+                      </td>
+                      <td>
+                        {c.value == null
+                          ? "Не оценено"
+                          : `${c.value.toLocaleString("ru", { maximumFractionDigits: 2 })} из ${c.max}`}
+                      </td>
+                      <td>{c.count}</td>
+                    </tr>
+                  ))}
+                </Fragment>
+              ))}
+            </Table>
+          ) : (
+            <Empty />
+          )}
+          <p className="vcr-note">
+            Только чек-листы, заполненные по онлайн-форме. Пункт 10.1 (домашнее задание) учитывается только
+            на русском языке, математике и английском языке, как в форме.
+          </p>
+          {onlineDescriptive.some((i) => i.answered > 0) &&
+            renderOnlineItems(onlineDescriptive, "Неоцениваемые пункты онлайн-чек-листа")}
+        </>
+      ) : tutorSource === null ? (
+        <p className="vcr-note">Тьюторские листы недоступны: их видит только группа аналитики посещений.</p>
+      ) : tutorSource === undefined ? (
+        <p className="vcr-note">Загружаем тьюторские листы…</p>
+      ) : (
+        <>
+          <div className="vcr-metrics">
+            <div className="vcr-metric">
+              <strong>{tutorSummary.total}</strong>
+              <span>Тьюторских листов</span>
+            </div>
+            <div className="vcr-metric">
+              <strong>{tutorSummary.on}</strong>
+              <span>Камеры включены у всех / большинства</span>
+            </div>
+            <div className="vcr-metric">
+              <strong>{tutorSummary.partly}</strong>
+              <span>Камеры включены частично</span>
+            </div>
+            <div className="vcr-metric">
+              <strong>{tutorSummary.off}</strong>
+              <span>Камеры выключены у большинства / у всех</span>
+            </div>
+          </div>
+          {tutorShown.length ? renderTutorTable(paged(tutorShown)) : <Empty />}
+        </>
+      )}
+    </>
   );
   const renderSupport = (list: typeof support) => (
     <Table
@@ -2879,8 +3185,16 @@ export default function VisitChecklistReportDashboard({
       )}
     </>
   );
-  const total = detail
+  const total = detail || tutorOpen
     ? 0
+    : view === "online"
+      ? onlineSection === "teachers"
+        ? onlineTeachers.length
+        : onlineSection === "tutor"
+          ? tutorShown.length
+          : onlineSection === "criteria"
+            ? 0
+            : filteredLessons.length
     : view === "teachers"
       ? teacherResultRows.length
       : view === "departments"
@@ -2909,7 +3223,11 @@ export default function VisitChecklistReportDashboard({
     paged(shownResultRows).some((row) => row.groupKey === group.key),
   )?.key;
   const pagination =
-    !detail && view !== "summary" && view !== "dynamics" ? (
+    !detail &&
+    !tutorOpen &&
+    view !== "summary" &&
+    view !== "dynamics" &&
+    !(view === "online" && onlineSection === "criteria") ? (
       <div className="vcr-pagination">
         <button
           disabled={currentPage <= 1}
@@ -3150,6 +3468,94 @@ export default function VisitChecklistReportDashboard({
       );
     }
   }
+  /** Выгрузка вкладки «Онлайн-уроки»: четыре листа, без картинок. */
+  async function exportOnlineExcel() {
+    setExportError("");
+    try {
+      const XLSX = await import("xlsx");
+      const book = XLSX.utils.book_new();
+      const sheet = (name: string, data: Record<string, unknown>[]) =>
+        XLSX.utils.book_append_sheet(book, XLSX.utils.json_to_sheet(data), name);
+      sheet(
+        "Онлайн-уроки",
+        filteredLessons.map((v) => ({
+          ID: v.id,
+          Учитель: v.teacher,
+          Кафедра: v.department,
+          Дата: v.date,
+          Предмет: v.subject,
+          Класс: v.className,
+          Наблюдатель: v.visitor,
+          "Просмотр записи": v.recording ? "да" : "",
+          Итог: v.score.total,
+          Максимум: v.score.max,
+          Доля: scorePercent(v),
+          Статус: v.score.total == null ? "Предварительно" : "Полный",
+          "Уровень по баллам": LEVELS[levelIndex(scorePercent(v) ?? preliminaryPercent(v))] ?? "",
+          "Оценка наблюдателя": LEVELS[observerRatingIndex(v.rating)] ?? "",
+          Расхождение: mismatchText(v),
+          "Тьюторский лист": tutorLinks.sheetsFor(v).length ? "есть" : "",
+        })),
+      );
+      sheet(
+        "Онлайн-учителя",
+        onlineTeachers.map((t) => ({
+          Учитель: t.name,
+          Кафедра: t.department,
+          "Онлайн-уроков": t.lessons,
+          "Средний итог, %": t.average == null ? "" : Math.round(t.average * 10) / 10,
+          "Уровень по баллам": t.average == null ? "" : LEVELS[levelIndex(t.average)] ?? "",
+          "Самая низкая оценка наблюдателя": t.lowest?.label ?? "",
+          "Дата урока с самой низкой оценкой": t.lowest?.date ?? "",
+        })),
+      );
+      sheet("Онлайн-критерии", [
+        ...onlineBlocks.flatMap((block) =>
+          block.items.map((c) => ({
+            Блок: `${block.code}. ${block.title}`,
+            Пункт: c.code,
+            Название: c.title,
+            Среднее: c.value == null ? "" : Math.round(c.value * 100) / 100,
+            Максимум: c.max,
+            Уроков: c.count,
+            Вариант: "",
+            "Чек-листов": "",
+          })),
+        ),
+        ...onlineDescriptive.flatMap((item) =>
+          item.options.map((o) => ({
+            Блок: "Неоцениваемые пункты",
+            Пункт: item.code,
+            Название: item.title,
+            Среднее: "",
+            Максимум: "",
+            Уроков: item.answered,
+            Вариант: o.label,
+            "Чек-листов": o.count,
+          })),
+        ),
+      ]);
+      sheet(
+        "Тьюторские листы",
+        tutorShown.map((r) => ({
+          "Дата урока": r.date,
+          Класс: r.className,
+          Предмет: r.subject,
+          Учитель: r.teacher,
+          Тьютор: r.tutor,
+          Формат: r.format,
+          ...Object.fromEntries(
+            tutorAnswerCodes.map((code) => [code, r.score.items.find((i) => i.code === code)?.answer ?? ""]),
+          ),
+          "1.5 Замечания": r.remarks,
+          "Урок наблюдателя": tutorLinks.lessonOf.get(r.id)?.id ?? "",
+        })),
+      );
+      XLSX.writeFile(book, "Пульс_онлайн-уроки.xlsx");
+    } catch (error) {
+      setExportError(error instanceof Error ? error.message : "Не удалось сформировать Excel");
+    }
+  }
   if (isDirectorSummaryShown(directorScreen, params.get("screen")))
     return (
       <DirectorSummary
@@ -3165,7 +3571,7 @@ export default function VisitChecklistReportDashboard({
     <button
       type="button"
       className="vcr-action vcr-action--primary"
-      onClick={() => void exportExcel()}
+      onClick={() => void (view === "online" && !detail ? exportOnlineExcel() : exportExcel())}
     >
       Скачать Excel · все строки
     </button>
@@ -3214,7 +3620,13 @@ export default function VisitChecklistReportDashboard({
               className="vcr-action"
               onClick={() =>
                 // Возврат на ту же вкладку в том же состоянии: параметры таблицы «Динамики» не сбрасываются.
-                update(detail ? { reportTeacher: null, reportLesson: null } : { dynTeacher: null, dynCell: null })
+                update(
+                  detail
+                    ? { reportTeacher: null, reportLesson: null }
+                    : tutorOpen
+                      ? { reportTutor: null }
+                      : { dynTeacher: null, dynCell: null },
+                )
               }
             >
               ← К списку
@@ -3352,7 +3764,7 @@ export default function VisitChecklistReportDashboard({
                 </select>
               </label>
             )}
-            {!dynamicsView && (
+            {!dynamicsView && view !== "online" && (
             <label>
               Формат{" "}
               <select
@@ -3388,6 +3800,22 @@ export default function VisitChecklistReportDashboard({
               />
             </label>
           </div>
+          {view === "online" && (
+            <div className="vcr-dyn-controls">
+              <div className="vcr-dyn-switch" role="group" aria-label="Разделы онлайн-уроков">
+                {ONLINE_SECTIONS.map(([id, name]) => (
+                  <button
+                    key={id}
+                    type="button"
+                    aria-pressed={onlineSection === id}
+                    onClick={() => update({ onlineSection: id === "lessons" ? null : id })}
+                  >
+                    {name}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
         </>
       )}
       {!detail && view === "summary" ? (
@@ -3670,6 +4098,8 @@ export default function VisitChecklistReportDashboard({
             />
           </section>
         </>
+      ) : tutorOpen && selectedTutor ? (
+        renderTutorSheet(selectedTutor, true)
       ) : dynamicsList ? (
         renderLessons(dynamicsList.lessons, "", false)
       ) : dynamicsView ? (
@@ -3678,6 +4108,30 @@ export default function VisitChecklistReportDashboard({
         <>
           {/* В карточке учителя самоанализов нет: они остаются в карточке урока, на основной странице и в Excel. */}
           {renderLessons(lessons, "", Boolean(selectedLesson))}
+          {teacherOnline && (
+            <p className="vcr-note">
+              <button
+                type="button"
+                className="vcr-link"
+                onClick={() =>
+                  update({
+                    reportView: "online",
+                    reportTeacher: null,
+                    reportLesson: null,
+                    reportSearch: teacherOnline.name,
+                    onlineSection: null,
+                  })
+                }
+              >
+                Онлайн-уроков: {teacherOnline.count}
+                {teacherOnline.average != null
+                  ? ` · средний итог ${displayScore(teacherOnline.average)}`
+                  : ""}
+              </button>
+            </p>
+          )}
+          {selectedLesson &&
+            tutorLinks.sheetsFor(lessons.find((l) => !l.self) || selectedLesson).map((sheet) => renderTutorSheet(sheet, false))}
           {teacherDynamics && <TeacherDynamicsBlock {...teacherDynamics} />}
           {flags.length > 0 && (
             <section className="vcr-panel">
@@ -3935,7 +4389,6 @@ export default function VisitChecklistReportDashboard({
           ) : view === "criteria" ? (
             <>
               {renderCriteria(paged(criteria))}
-              {onlineItemsAnswered && renderOnlineItems()}
             </>
           ) : view === "priorities" ? (
             <>
@@ -3962,6 +4415,8 @@ export default function VisitChecklistReportDashboard({
             renderSelfAnalyses(paged(selfAnalyses))
           ) : view === "not_visited" ? (
             renderNotVisited(paged(notVisited))
+          ) : view === "online" ? (
+            renderOnline()
           ) : (
             <>
               {criterionCode && (
