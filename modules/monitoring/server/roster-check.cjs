@@ -400,7 +400,7 @@ function check(rows, data, chosen = {}) {
     else if (targets.length !== 1) reason = targets.length ? 'новых групп в этой работе несколько' : 'новой группы нет в этой работе';
     else if (versionOf.get(targets[0]) !== versionOf.get(s.group_id)) reason = 'у новой группы другая спецификация';
     m2.push({
-      key: `m:${s.work_id}:${s.student_id}`, work_id: s.work_id, student_id: s.student_id,
+      key: `m:${s.work_id}:${s.student_id}`, work_id: s.work_id, student_id: s.student_id, held_on: w.held_on,
       full_name: nameOf.get(s.student_id) || 'Ученик', work: w.title, entered_in: title(s.group_id), from_group: s.group_id,
       scores: s.scores, to: final.map(title), to_group: reason ? null : targets[0], movable: !reason, reason,
     });
@@ -473,7 +473,7 @@ function check(rows, data, chosen = {}) {
       two_now: twoNow.sort(byRu('full_name')),
       module2: m2.sort(byRu('full_name')),
       module2_by_group: [...m2ByGroup.entries()].map(([group, students_]) => ({ group, students: students_ })).sort(byRu('group')),
-      module2_works: works.map(w => ({ id: w.id, title: w.title, parallel: w.parallel, held_on: w.held_on })),
+      module2_works: works.map(w => ({ id: w.id, title: w.title, parallel: w.parallel, held_on: w.held_on, scores: module2.filter(r => r.work_id === w.id).reduce((a, r) => a + r.scores, 0) })),
       teachers: teacherChanges.map(({ want, ...rest }) => rest),
     },
     teacherPlan,
@@ -518,7 +518,8 @@ async function apply(db, user, userId, data) {
   if (result.report.summary.pending) return bad(`Не решено спорных строк: ${result.report.summary.pending}`);
   if (!result.pairs.length) return bad('В файле нет групп, найденных в Пульсе');
   const keep = new Set(Array.isArray(data.keep_scores) ? data.keep_scores.map(String) : []);
-  const moves = result.movable.filter(m => !keep.has(m.key));
+  // Работа раньше даты загрузки остаётся по прежним составам, поэтому её баллы не переносятся.
+  const moves = result.movable.filter(m => !keep.has(m.key) && !(m.held_on && m.held_on < fromDate));
   const flat = (list) => {
     const g = []; const s = [];
     for (const [groupId, ids] of list) for (const id of ids) { g.push(groupId); s.push(id); }

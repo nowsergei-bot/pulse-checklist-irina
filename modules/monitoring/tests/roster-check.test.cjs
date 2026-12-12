@@ -168,6 +168,7 @@ test('сверка составов с файлом', { skip: !url && 'нет MO
     assert.deepEqual(rep.module2.map(m => [m.full_name, m.work, m.entered_in, m.scores, m.to, m.movable]), [['Ученик Два Тестович', 'Модуль 2', '5 AA', 2, ['5 AB'], true]]);
     assert.deepEqual(rep.module2_by_group, [{ group: '5 AA', students: 1 }]);
     assert.equal(rep.summary.module2_movers, 1);
+    assert.deepEqual(rep.module2_works.map(w => [w.title, w.scores]), [["Модуль 2", 3]]);
     // Учителя: в 5 AB по файлу другой учитель, иностранный коллега не учитывается; остальные совпадают.
     assert.deepEqual(rep.teachers.filter(x => x.status !== 'same').map(x => [x.title, x.status, x.file_teachers.map(f => f.full_name), x.now]),
       [['5 AB', 'differs', ['Учитель Первый Тестович'], ['Педагог Третий Тестович']]]);
@@ -236,6 +237,19 @@ test('сверка составов с файлом', { skip: !url && 'нет MO
     assert.deepEqual((await db.query('SELECT DISTINCT group_id FROM monitoring.task_scores WHERE work_id = $1 AND student_id = 2', [work])).rows.map(x => x.group_id), [1]);
     // Ученик 2 в Модуле 2 теперь в 5 AB, а его баллы в 5 AA: в 5 AA он виден как выбывший, в 5 AB без баллов.
     assert.ok((await ids(2, work)).includes(2));
+
+    // «Модуль 2» проведён раньше даты загрузки: работа остаётся по прежним составам, баллы не переносятся.
+    const load2 = (await route({ path: '/rosters/loads', method: 'GET', query: {}, user: admin, db })).body.loads.find(l => !l.cancelled_at);
+    assert.equal((await post(`/rosters/loads/${load2.id}/cancel`, {})).status, 200);
+    const part2 = await one('SELECT id FROM monitoring.spec_parts ORDER BY id LIMIT 1');
+    await db.query('INSERT INTO monitoring.work_parts (work_id, part_id, held_on) VALUES ($1, $2, current_date - 3)', [work, part2.id]);
+    rep = (await call(admin, { rows, decisions })).body;
+    assert.ok(rep.module2[0].movable && rep.module2[0].held_on);
+    const r3 = await post('/rosters/check/apply', { rows, decisions, token: rep.token, from_date: today, keep_scores: [] });
+    assert.equal(r3.status, 200);
+    assert.equal(r3.body.scores_moved, 0);
+    assert.deepEqual((await db.query('SELECT DISTINCT group_id FROM monitoring.task_scores WHERE work_id = $1 AND student_id = 2', [work])).rows.map(x => x.group_id), [1]);
+    assert.ok((await ids(1, work)).includes(2));
   });
 
   await t.test('пустой файл и неверные строки', async () => {

@@ -17,7 +17,7 @@ type TeacherRow = {
   group_id: number; file: string; title: string; status: 'same' | 'differs' | 'not_found' | 'ambiguous';
   file_teachers: { text: string; status: string; full_name: string | null; no_role: boolean; candidates: string[] }[]; now: string[];
 };
-type Move = { key: string; full_name: string; work: string; entered_in: string; scores: number; to: string[]; movable: boolean; reason: string };
+type Move = { key: string; full_name: string; work: string; entered_in: string; scores: number; to: string[]; movable: boolean; reason: string; held_on: string | null };
 type Report = {
   token: string;
   summary: {
@@ -41,7 +41,7 @@ type Report = {
   two_in_file: { full_name: string; groups: string[]; now: string[] }[];
   two_now: { full_name: string; groups: string[]; in_file: string[] }[];
   module2: Move[];
-  module2_works: { id: number; title: string; parallel: number; held_on: string | null }[];
+  module2_works: { id: number; title: string; parallel: number; held_on: string | null; scores: number }[];
   teachers: TeacherRow[];
 };
 const TEACHER_STATUS: Record<TeacherRow['status'], string> = { same: 'совпадает', differs: 'обновится при загрузке', not_found: 'не найден в Пульсе, не меняется', ambiguous: 'несколько учётных записей, не меняется' };
@@ -107,7 +107,7 @@ const Cands = ({ list }: { list: Cand[] }) => (list.length ? <>{list.map((c, i) 
 
 type Sheet = { name: string; head: string[]; rows: (string | number)[][] };
 
-function sheets(r: Report, keep: Set<string>): Sheet[] {
+function sheets(r: Report, keep: Set<string>, fromIso: string | null): Sheet[] {
   const choice = (d: Decision) => (d.value === null ? 'не решено' : d.options.find(o => o.value === d.value)?.label || '');
   return [
     { name: 'Группы', head: ['Группа в файле', 'Группа в Пульсе', 'Сейчас в модуле', 'Остаются', 'Приходят', 'Уходят', 'Итог', 'Не решено', 'Не добавлять', 'Учитель в файле', 'Учителя в Пульсе', 'Учитель другой'],
@@ -122,7 +122,7 @@ function sheets(r: Report, keep: Set<string>): Sheet[] {
     { name: 'Группы не из файла', head: ['Группа', 'Ученик', 'Класс'], rows: r.untouched_groups.flatMap(g => (g.students.length ? g.students.map(s => [g.title, s.full_name, s.cls]) : [[g.title, '', '']])) },
     { name: 'Проверить', head: ['Ученик в файле', 'Как в списке', 'Группа', 'Вопрос', 'Итог', 'В Пульсе'], rows: r.checks.map(m => [m.name, m.listed, m.group, m.question, m.outcome, m.found.map(cand).join('; ')]) },
     { name: 'Модуль 2', head: ['Ученик', 'Работа', 'Баллы внесены в группе', 'Заданий с баллом', 'По файлу', 'Баллы'],
-      rows: r.module2.map(m => [m.full_name, m.work, m.entered_in, m.scores, to(m.to), m.movable ? (keep.has(m.key) ? 'остаются в старой группе' : 'переносятся в новую группу') : m.reason]) },
+      rows: r.module2.map(m => [m.full_name, m.work, m.entered_in, m.scores, to(m.to), !m.movable ? m.reason : m.held_on && fromIso && m.held_on < fromIso ? 'работа раньше даты загрузки, остаются в прежней группе' : keep.has(m.key) ? 'остаются в старой группе' : 'переносятся в новую группу']) },
     { name: 'Учителя', head: ['Группа в файле', 'Группа в Пульсе', 'По файлу', 'Сейчас в модуле', 'Итог'],
       rows: r.teachers.map(t => [t.file, t.title, t.file_teachers.map(fileTeacher).join('; '), t.now.join(', '), TEACHER_STATUS[t.status]]) },
     { name: 'ЦГ', head: ['Группа в файле', 'Учитель в файле', 'Группа в Пульсе', 'Учителя в Пульсе'],
@@ -132,10 +132,10 @@ function sheets(r: Report, keep: Set<string>): Sheet[] {
   ];
 }
 
-async function download(r: Report, keep: Set<string>) {
+async function download(r: Report, keep: Set<string>, fromIso: string | null) {
   const ExcelJS = (await import('exceljs')).default;
   const wb = new ExcelJS.Workbook();
-  for (const t of sheets(r, keep)) {
+  for (const t of sheets(r, keep, fromIso)) {
     const ws = wb.addWorksheet(t.name);
     ws.addRow(t.head).font = { bold: true };
     t.rows.forEach(row => ws.addRow(row));
@@ -241,7 +241,10 @@ export default function RosterCheck({ onLoaded }: { onLoaded?: () => void }) {
   const s = report?.summary;
   const active = (loads?.loads || []).filter(l => !l.cancelled_at);
   const earlier = (report?.module2_works || []).filter(w => w.held_on && fromIso && w.held_on < fromIso);
-  const moving = report ? report.module2.filter(m => m.movable && !keep.has(m.key)) : [];
+  const earlierScored = earlier.filter(w => w.scores > 0);
+  const earlierEmpty = earlier.filter(w => !w.scores);
+  const beforeDate = (m: Move) => Boolean(m.held_on && fromIso && m.held_on < fromIso);
+  const moving = report ? report.module2.filter(m => m.movable && !keep.has(m.key) && !beforeDate(m)) : [];
   const canLoad = Boolean(report && s && !s.pending && fromIso && report.groups.length && !busy);
   return (
     <section className="mon-imp">
@@ -259,7 +262,7 @@ export default function RosterCheck({ onLoaded }: { onLoaded?: () => void }) {
         <div className="mon-imp__actions">
           <input ref={input} type="file" accept=".xlsx" hidden onChange={e => pick(e.target.files?.[0])} />
           <button type="button" className="mon-btn mon-btn--ghost" disabled={busy} onClick={() => input.current?.click()}>Сверить файл Excel</button>
-          {report ? <button type="button" className="mon-btn mon-btn--ghost" disabled={busy} onClick={() => download(report, keep).catch(e => setError((e as Error).message))}>Скачать отчёт Excel</button> : null}
+          {report ? <button type="button" className="mon-btn mon-btn--ghost" disabled={busy} onClick={() => download(report, keep, fromIso).catch(e => setError((e as Error).message))}>Скачать отчёт Excel</button> : null}
         </div>
       </div>
       {busy && !report ? <p className="mon-note">Читаем файл и сверяем составы…</p> : null}
@@ -360,12 +363,12 @@ export default function RosterCheck({ onLoaded }: { onLoaded?: () => void }) {
                 <tbody>
                   {report.module2.map(m => (
                     <tr key={m.key}>
-                      <td>{m.movable ? <input type="checkbox" checked={!keep.has(m.key)} onChange={() => toggleKeep(m.key)} aria-label={`Перенести баллы: ${m.full_name}`} /> : 'нет'}</td>
+                      <td>{m.movable && !beforeDate(m) ? <input type="checkbox" checked={!keep.has(m.key)} onChange={() => toggleKeep(m.key)} aria-label={`Перенести баллы: ${m.full_name}`} /> : 'нет'}</td>
                       <td>{m.full_name}</td>
                       <td>{m.work}</td>
                       <td>{m.entered_in}</td>
                       <td className="mon-num">{m.scores}</td>
-                      <td>{to(m.to)}{m.movable ? null : <span className="mon-rost__from">{m.reason}</span>}</td>
+                      <td>{to(m.to)}{!m.movable ? <span className="mon-rost__from">{m.reason}</span> : beforeDate(m) ? <span className="mon-rost__from">работа раньше {date}, баллы остаются в прежней группе</span> : null}</td>
                     </tr>
                   ))}
                 </tbody>
@@ -390,7 +393,14 @@ export default function RosterCheck({ onLoaded }: { onLoaded?: () => void }) {
             </span>
           </div>
           {earlier.length ? (
-            <p className="mon-err">Дата проведения раньше {date}, для этих работ останутся прежние составы: {earlier.map(w => `${w.title}, ${w.parallel} параллель, ${toDisplay(w.held_on)}`).join('; ')}.</p>
+            <>
+              {earlierScored.length ? (
+                <p className="mon-err">Есть работы «Модуль 2» с баллами до выбранной даты: {earlierScored.length}. Они останутся по прежним составам. {earlierScored.map(w => `${w.title}, ${w.parallel} параллель, ${toDisplay(w.held_on)}`).join('; ')}.</p>
+              ) : null}
+              {earlierEmpty.length ? (
+                <p className="mon-note">Работы «Модуль 2» с датой раньше {date}, баллов пока нет: {earlierEmpty.map(w => `${w.title}, ${w.parallel} параллель, ${toDisplay(w.held_on)}`).join('; ')}. Они тоже будут по прежним составам.</p>
+              ) : null}
+            </>
           ) : null}
         </div>
       ) : null}
@@ -399,6 +409,7 @@ export default function RosterCheck({ onLoaded }: { onLoaded?: () => void }) {
         <Dialog title="Загрузить составы?" confirmLabel="Загрузить" busy={busy} onConfirm={load} onCancel={() => setConfirm(null)}>
           <p>Групп: {report?.groups.length}, учеников: {s.matched}. Составы этих групп меняются с {date}: для работ с этой даты и позже, в том числе «Модуля 2».</p>
           <p>«Модуль 1», входное тестирование и другие работы до {date} остаются с прежними составами. Группы, которых нет в файле, не меняются.</p>
+          {earlierScored.length ? <p className="mon-err">Есть работы «Модуль 2» с баллами до выбранной даты: {earlierScored.length}. Они останутся по прежним составам.</p> : null}
           <p>Учителя из файла назначаются в группах: {s.teachers_change}. Назначение действует сразу для всех работ группы; иностранные коллеги не назначаются.</p>
           <p>Баллы «Модуля 2» переносятся в новую группу, учеников: {new Set(moving.map(m => m.full_name)).size}{keep.size ? `; остаются в старой группе: ${keep.size}` : ''}.</p>
         </Dialog>
