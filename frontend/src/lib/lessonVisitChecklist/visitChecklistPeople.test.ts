@@ -178,6 +178,8 @@ test('public visit form renders subject as select and muted самоанализ
   const page = readFileSync(join(root, '../../pages/LessonVisitChecklistPublicPage.tsx'), 'utf8');
   assert.match(page, /field\.type === 'select'/);
   assert.match(page, /выберите предмет/);
+  // «Тип урока»: своя заглушка, не «выберите предмет».
+  assert.match(page, /field\.id === 'lesson_type' \? '— выберите тип урока —'/);
   assert.match(page, /displayVisitFormatOptionLabel/);
   assert.match(page, /is-self-analysis/);
   const subject = seed.generalFields.find((f) => f.id === 'subject');

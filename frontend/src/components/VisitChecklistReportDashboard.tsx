@@ -61,6 +61,7 @@ import {
   schoolAverage,
   scorePercent,
   selectReportRows,
+  reportFormatFor,
   lessonFormatText,
   onlineItemStats,
   shortName,
@@ -2192,7 +2193,6 @@ export default function VisitChecklistReportDashboard({
     to = params.get("reportTo") || report.week.end;
   const department = params.get("reportDepartment") || "",
     search = params.get("reportSearch") || "",
-    visitFormat = params.get("reportFormat") || "",
     level = params.get("reportLevel") || "",
     criterionCode = params.get("reportCriterion") || "";
   const page = Math.max(
@@ -2246,14 +2246,14 @@ export default function VisitChecklistReportDashboard({
   const resultGroup = params.get("reportGroup") || "all";
   // Карточки, открытые с вкладки «Динамика»: скрытые там «Период», «Формат» и «Тип итога» не действуют.
   const fromDynamics = view === "dynamics";
-  // «Онлайн-уроки»: только онлайн-уроки, фильтр «Формат» на вкладке скрыт.
-  const onlineList = view === "online" && !teacher && !lessonId;
+  // Онлайн-уроки считаются только во вкладке «Онлайн-уроки» (13.12.2026); на остальных вкладках
+  // и в карточке учителя только очные уроки, фильтра «Формат» нет. Карточка урока открывает любой урок.
   const scoped = selectReportRows(report.visits, {
     department,
     teacher,
     search,
     group: fromDynamics ? "all" : resultGroup,
-    format: fromDynamics ? "" : onlineList ? "online" : visitFormat,
+    format: reportFormatFor({ view, teacher, lessonId }),
   });
   const periodRows =
     period === "all" || fromDynamics
@@ -2286,7 +2286,18 @@ export default function VisitChecklistReportDashboard({
       rows: rows.filter((v) => v.teacherKey === t.key),
       average: schoolAverage(rows.filter((v) => v.teacherKey === t.key)),
     }));
-  const resultGroups = teacherResultGroups(teachers);
+  // Учитель, у которого за период только онлайн-уроки, не попадает в «Учителя без посещений»:
+  // он посещён, его уроки во вкладке «Онлайн-уроки».
+  const onlineOnlyKeys = new Set(
+    view === "online" || fromDynamics
+      ? []
+      : selectReportRows(report.visits, { department, format: "online" })
+          .filter((v) => !v.self && (period === "all" || (v.date >= from && v.date <= to)))
+          .map((v) => v.teacherKey),
+  );
+  const resultGroups = teacherResultGroups(
+    teachers.filter((t) => t.rows.length > 0 || !onlineOnlyKeys.has(t.key)),
+  );
   const teacherRows = new Map(teachers.map((t) => [t.key, t.rows]));
   const teacherResultRows = resultGroups.flatMap((group) =>
     group.rows.map((row) => ({ ...row, groupKey: group.key })),
@@ -2531,7 +2542,9 @@ export default function VisitChecklistReportDashboard({
   // Карточка учителя: строка «Онлайн-уроков: N · средний итог X» со ссылкой на вкладку «Онлайн-уроки».
   const teacherOnline = (() => {
     if (!teacher || lessonId) return null;
-    const own = rows.filter((v) => !v.self && v.online);
+    const own = selectReportRows(report.visits, { teacher, format: "online" }).filter(
+      (v) => !v.self && (period === "all" || (v.date >= from && v.date <= to)),
+    );
     const count = lessonObservations(own).length;
     if (!count) return null;
     const name = report.teachers.find((t) => t.key === teacher)?.name || own[0].teacher;
@@ -3774,19 +3787,6 @@ export default function VisitChecklistReportDashboard({
                   </option>
                 </select>
               </label>
-            )}
-            {!dynamicsView && view !== "online" && (
-            <label>
-              Формат{" "}
-              <select
-                value={visitFormat}
-                onChange={(e) => update({ reportFormat: e.target.value })}
-              >
-                <option value="">Все</option>
-                <option value="offline">Очные</option>
-                <option value="online">Онлайн</option>
-              </select>
-            </label>
             )}
             {!dynamicsView && (
             <label>

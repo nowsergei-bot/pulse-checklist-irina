@@ -6,6 +6,9 @@
 import {
   VISIT_CHECKLIST_FORM_PATH,
   isVisitChecklistCabinetFormPath,
+  isOnlineChecklistFormatQuery,
+  ONLINE_VISIT_FORMAT_QUERY_VALUE,
+  VISIT_FORMAT_QUERY,
   phenomenonMenuVisible,
   TUTOR_MENU_VISIBLE,
 } from './lessonVisitChecklist/publicForm.ts';
@@ -32,6 +35,11 @@ export const PHENOMENON_CHECKLIST_NAV_TITLE = 'Чек-лист феномена�
 export const TUTOR_CHECKLIST_PATH = `${VISIT_CHECKLIST_FORM_PATH}?form=tutor`;
 export const TUTOR_CHECKLIST_NAV_TITLE = 'Чек-лист тьютора';
 
+/** Чек-лист онлайн-урока: та же форма с уже выбранным онлайн-форматом (?format=online). */
+export const ONLINE_CHECKLIST_PATH = `${VISIT_CHECKLIST_FORM_PATH}?${VISIT_FORMAT_QUERY}=${ONLINE_VISIT_FORMAT_QUERY_VALUE}`;
+export const ONLINE_CHECKLIST_NAV_TITLE = 'Чек-лист онлайн-урока';
+export const ONSITE_CHECKLIST_NAV_TITLE = 'Чек-лист очного урока';
+
 function currentSearch(search?: string | null): string {
   if (typeof search === 'string') return search;
   try {
@@ -51,6 +59,13 @@ export function isTutorChecklistLocation(pathname: string, search?: string | nul
   return new URLSearchParams(currentSearch(search)).get('form') === 'tutor';
 }
 
+export function isOnlineChecklistLocation(pathname: string, search?: string | null): boolean {
+  if (!isVisitChecklistCabinetFormPath(pathname)) return false;
+  const q = new URLSearchParams(currentSearch(search));
+  if (q.get('form')) return false;
+  return isOnlineChecklistFormatQuery(q.get(VISIT_FORMAT_QUERY));
+}
+
 export type VisitChecklistNavItem = {
   to: string;
   title: string;
@@ -63,7 +78,8 @@ export function visitChecklistNavItems(opts?: {
   directorTitle?: string | null;
 }): VisitChecklistNavItem[] {
   const items: VisitChecklistNavItem[] = [
-    { to: VISIT_CHECKLIST_FORM_PATH, title: 'Чек-лист' },
+    { to: VISIT_CHECKLIST_FORM_PATH, title: ONSITE_CHECKLIST_NAV_TITLE },
+    { to: ONLINE_CHECKLIST_PATH, title: ONLINE_CHECKLIST_NAV_TITLE },
     // Пока чек-лист феноменального урока не открыт для всех, пункт видят только участники пробного доступа.
     ...(phenomenonMenuVisible() ? [{ to: PHENOMENON_CHECKLIST_PATH, title: PHENOMENON_CHECKLIST_NAV_TITLE }] : []),
     ...(TUTOR_MENU_VISIBLE ? [{ to: TUTOR_CHECKLIST_PATH, title: TUTOR_CHECKLIST_NAV_TITLE }] : []),
@@ -108,8 +124,15 @@ export function isVisitChecklistNavItemCurrent(pathname: string, to: string, sea
   const norm = normalizeCabinetPath(pathname);
   if (to === PHENOMENON_CHECKLIST_PATH) return isPhenomenonChecklistLocation(pathname, search);
   if (to === TUTOR_CHECKLIST_PATH) return isTutorChecklistLocation(pathname, search);
+  if (to === ONLINE_CHECKLIST_PATH) return isOnlineChecklistLocation(pathname, search);
   if (to === VISIT_CHECKLIST_HUB_PATH || to === VISIT_CHECKLIST_FORM_PATH) {
-    if (isPhenomenonChecklistLocation(pathname, search) || isTutorChecklistLocation(pathname, search)) return false;
+    if (
+      isPhenomenonChecklistLocation(pathname, search) ||
+      isTutorChecklistLocation(pathname, search) ||
+      isOnlineChecklistLocation(pathname, search)
+    ) {
+      return false;
+    }
     return norm === VISIT_CHECKLIST_HUB_PATH || isVisitChecklistCabinetFormPath(pathname);
   }
   if (to === LESSON_VISIT_SCHEDULE_PATH) {

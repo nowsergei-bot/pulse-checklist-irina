@@ -584,6 +584,21 @@ export function teacherResultGroups(
 }
 
 /** Select whole lessons by a matching person, retaining all observations in their score. */
+/**
+ * Какие уроки видит вкладка аналитики (13.12.2026): онлайн-уроки только во вкладке «Онлайн-уроки»,
+ * карточка учителя там тоже по онлайн-урокам; остальные вкладки и карточка учителя считают только очные;
+ * «Динамика» и карточка урока берут все.
+ */
+export function reportFormatFor(opts: {
+  view: string;
+  teacher?: string | null;
+  lessonId?: string | null;
+}): "" | "online" | "offline" {
+  if (opts.lessonId || opts.view === "dynamics") return "";
+  if (opts.view === "online") return "online";
+  return "offline";
+}
+
 export function selectReportRows(
   rows: ReportVisit[],
   filters: {

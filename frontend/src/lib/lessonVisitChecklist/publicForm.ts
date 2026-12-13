@@ -141,6 +141,31 @@ export function visibleLessonVisitChecklist(
   return { ...base, sections };
 }
 
+/**
+ * Пункты меню «Чек-лист очного урока» и «Чек-лист онлайн-урока» (13.12.2026) открывают одну форму.
+ * Онлайн-режим: в адресе формат онлайн или «просмотр записи» (?format=online, старые ?format=онлайн);
+ * в «Формате посещения» только онлайн-варианты, переключить на очный нельзя.
+ * Очный режим (без формата, «очно», «самоанализ»): онлайн-варианты убраны, самоанализ остаётся.
+ * Сохранённые ответы и подсчёт не меняются: онлайн-лист по-прежнему определяется по visit_format.
+ */
+export const ONLINE_VISIT_FORMAT_QUERY_VALUE = 'online';
+
+export function isOnlineChecklistFormatQuery(raw?: string | null): boolean {
+  return isOnlineVisitFormat(raw);
+}
+
+export function checklistForFormatMode(checklist: LessonVisitChecklistConfig, onlineMode: boolean): LessonVisitChecklistConfig {
+  if (checklist.kind === 'tutor' || !checklist.onlineSections?.length) return checklist;
+  const field = checklist.generalFields.find((f) => f.id === 'visit_format');
+  if (!field?.options?.length) return checklist;
+  const options = field.options.filter((o) => isOnlineVisitFormat(o) === onlineMode);
+  if (!options.length) return checklist;
+  return {
+    ...checklist,
+    generalFields: checklist.generalFields.map((f) => (f.id === 'visit_format' ? { ...f, options } : f)),
+  };
+}
+
 /** Поля регистрации для отправки: онлайн-поля только в онлайн-формате, плюс пометка онлайн-формы. */
 export function generalForSubmit(
   checklist: LessonVisitChecklistConfig,

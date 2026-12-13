@@ -46,6 +46,8 @@ import {
   ordinaryChecklistPaused,
   PHENOMENON_FORM_TOKEN,
   preferredVisitFormatFromQuery,
+  checklistForFormatMode,
+  isOnlineChecklistFormatQuery,
   visibleLessonVisitChecklist,
   generalForSubmit,
   VISIT_FORMAT_QUERY,
@@ -237,6 +239,8 @@ function MainLessonVisitChecklistForm({
   const pulseContext = String(searchParams.get('pulse_context') || '');
   const formatQuery = formatProp !== undefined ? formatProp : searchParams.get(VISIT_FORMAT_QUERY);
   const rootClass = embedded ? 'lf-visit-form' : 'page public-form-root lf-visit-form';
+  // «Чек-лист онлайн-урока»: в адресе онлайн-формат, в форме только онлайн-варианты; иначе очная форма без онлайн-вариантов.
+  const onlineMode = isOnlineChecklistFormatQuery(formatQuery);
 
   const [loading, setLoading] = useState(true);
   const [err, setErr] = useState<string | null>(null);
@@ -276,11 +280,12 @@ function MainLessonVisitChecklistForm({
           setDone(alreadyDone(token));
         }
         setTitle(displayVisitChecklistTitle(data.project.title));
-        const checklist = normalizeSavedChecklist(data.checklist) ?? data.checklist;
+        const saved = normalizeSavedChecklist(data.checklist) ?? data.checklist;
         // Без списка полей форму не показать: сообщение вместо белого экрана.
-        if (!checklist || !Array.isArray(checklist.generalFields) || !Array.isArray(checklist.sections)) {
+        if (!saved || !Array.isArray(saved.generalFields) || !Array.isArray(saved.sections)) {
           throw new Error('Форма по этой ссылке не найдена.');
         }
+        const checklist = checklistForFormatMode(saved, onlineMode);
         setChecklist(checklist);
         setDirectory(resolvePublicLessonVisitDirectory(data.directory, defaultLessonVisitDirectory()));
         setPhotos(data.media?.photos);
@@ -300,7 +305,7 @@ function MainLessonVisitChecklistForm({
     return () => {
       cancelled = true;
     };
-  }, [token, formatQuery]);
+  }, [token, formatQuery, onlineMode]);
 
   useEffect(() => {
     if (!general.teacher_id || !directory) return;
@@ -508,7 +513,15 @@ function MainLessonVisitChecklistForm({
             <motion.h1 style={{ marginTop: 0 }} initial={{ opacity: 0, x: -8 }} animate={{ opacity: 1, x: 0 }} transition={{ delay: 0.1 }}>
               {title}
             </motion.h1>
-            {checklist.kind === 'tutor' ? null : <p className="muted">Чек-лист посещения урока</p>}
+            {checklist.kind === 'tutor' ? null : (
+              <p className="muted">
+                {checklist.onlineSections?.length
+                  ? onlineMode
+                    ? 'Чек-лист онлайн-урока'
+                    : 'Чек-лист очного урока'
+                  : 'Чек-лист посещения урока'}
+              </p>
+            )}
             <AnimatePresence>
               {err ? (
                 <motion.p
@@ -678,7 +691,9 @@ function GeneralFieldInput({
               onChange({ [field.id]: e.target.value });
             }}
           >
-            <option value="">— выберите предмет —</option>
+            <option value="">
+              {field.id === 'subject' ? '— выберите предмет —' : field.id === 'lesson_type' ? '— выберите тип урока —' : '— выберите —'}
+            </option>
             {field.options.map((opt) => (
               <option key={opt} value={opt}>
                 {opt}

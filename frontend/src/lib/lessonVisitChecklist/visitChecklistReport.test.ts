@@ -1691,7 +1691,10 @@ import {
 } from "./visitChecklistReport.ts";
 import { selectReportRows, lessonFormatText, onlineItemStats } from "./reportPresentation.ts";
 import {
+  checklistForFormatMode,
   generalForSubmit,
+  isOnlineChecklistFormatQuery,
+  preferredVisitFormatFromQuery,
   usesOnlineChecklist,
   visibleLessonVisitChecklist,
 } from "./publicForm.ts";
@@ -2180,4 +2183,63 @@ test("онлайн 8: остальные вкладки считают как р
   assert.equal(lessonObservations(selectReportRows(report.visits, {})).length, 3);
   const stats = onlineItemStats(report.visits, new Map(rows.map((r) => [r.id, r.answers])), formAll.onlineSections);
   assert.deepEqual(stats.map((s) => s.code), ["3.8", "3.9", "3.10", "5.3.1"]);
+});
+
+test("пункты меню «Чек-лист очного урока» и «Чек-лист онлайн-урока»: варианты формата, самоанализ, старые ссылки", () => {
+  const formatOptions = (c: typeof formAll) => c.generalFields.find((f) => f.id === "visit_format")!.options;
+  assert.deepEqual(formatOptions(formAll), ["очно", "онлайн (подключение к трансляции)", "просмотр записи", "Самоанализ"]);
+  // Очная форма: онлайн-вариантов нет, самоанализ остаётся, вопросы 4.1 те же.
+  const onsite = checklistForFormatMode(formAll, false);
+  assert.deepEqual(formatOptions(onsite), ["очно", "Самоанализ"]);
+  assert.deepEqual(onsite.sections, formV41.sections);
+  assert.equal(preferredVisitFormatFromQuery("Самоанализ", formatOptions(onsite)), "Самоанализ");
+  // Онлайн-форма: только онлайн-варианты, по адресу ?format=online сразу выбрана трансляция и онлайн-вопросы.
+  assert.equal(isOnlineChecklistFormatQuery("online"), true);
+  assert.equal(isOnlineChecklistFormatQuery("онлайн"), true);
+  assert.equal(isOnlineChecklistFormatQuery("просмотр записи"), true);
+  assert.equal(isOnlineChecklistFormatQuery(null), false);
+  assert.equal(isOnlineChecklistFormatQuery("Самоанализ"), false);
+  const onlineForm = checklistForFormatMode(formAll, true);
+  assert.deepEqual(formatOptions(onlineForm), ["онлайн (подключение к трансляции)", "просмотр записи"]);
+  const preset = preferredVisitFormatFromQuery("online", formatOptions(onlineForm))!;
+  assert.equal(preset, "онлайн (подключение к трансляции)");
+  const shown = visibleLessonVisitChecklist(onlineForm, { visit_format: preset }, directory);
+  assert.deepEqual(shown.sections, formAll.onlineSections);
+  // Отправка как раньше: онлайн-лист с пометкой online, подсчёт и аналитика не меняются.
+  assert.equal(generalForSubmit(onlineForm, { visit_format: preset }).checklist_form, "online");
+  assert.equal(generalForSubmit(onsite, { visit_format: "очно" }).checklist_form, undefined);
+  // Сохранённая форма в проекте не меняется.
+  assert.deepEqual(formatOptions(formAll), ["очно", "онлайн (подключение к трансляции)", "просмотр записи", "Самоанализ"]);
+});
+
+// ---- Онлайн-уроки только во вкладке «Онлайн-уроки» (ТЗ 13.12.2026). ----
+import { reportFormatFor, teacherResultGroups as resultGroups13 } from "./reportPresentation.ts";
+
+test("онлайн-уроки считаются только во вкладке «Онлайн-уроки»: на «Сводке» и в «Результатах учителей» их нет", () => {
+  const rows = [onlineResponse(1, "онлайн (подключение к трансляции)"), onlineResponse(2, "просмотр записи"), offline12(3), offline12(4, "a")];
+  const report = buildLessonReport(rows, formAll, directory, at12);
+  const idsFor = (view: string, teacher: string | null = null) =>
+    lessonObservations(selectReportRows(report.visits, { teacher, format: reportFormatFor({ view, teacher }) }))
+      .map((l) => l.id)
+      .sort();
+  for (const view of ["summary", "teachers", "departments", "observers", "support", "criteria", "lessons"]) {
+    assert.deepEqual(idsFor(view), [3, 4], view);
+  }
+  assert.deepEqual(idsFor("online"), [1, 2]);
+  // «Результаты учителей»: у учителя с онлайн- и очным уроком в итог идёт только очный.
+  const summaryRows = selectReportRows(report.visits, { format: reportFormatFor({ view: "teachers" }) });
+  const teachers = report.teachers.map((t) => ({ ...t, rows: summaryRows.filter((v) => v.teacherKey === t.key) }));
+  const shown = resultGroups13(teachers).flatMap((g) => g.rows) as unknown as { key: string }[];
+  const a = report.teachers.find((t) => t.visits.some((v) => v.id === 1))!;
+  assert.ok(shown.some((r) => r.key === a.key));
+  assert.ok(teachers.find((t) => t.key === a.key)!.rows.every((v) => !v.online));
+  // Карточка учителя вне вкладки «Онлайн-уроки» тоже по очным, карточка урока открывает любой урок.
+  assert.deepEqual(idsFor("teachers", a.key), [4]);
+  assert.equal(reportFormatFor({ view: "online", lessonId: "1" }), "");
+  assert.equal(reportFormatFor({ view: "summary", lessonId: "1" }), "");
+  // Фильтра «Формат» на вкладках больше нет.
+  const src = readFileSync(new URL("../../components/VisitChecklistReportDashboard.tsx", import.meta.url), "utf8");
+  assert.ok(!src.includes("reportFormat:"));
+  assert.ok(!/>\s*Формат\{" "\}/.test(src));
+  assert.ok(src.includes("format: reportFormatFor({ view, teacher, lessonId })"));
 });

@@ -22,12 +22,17 @@ describe('visit checklist cabinet menu branch', () => {
     const base = visitChecklistNavItems();
     assert.deepEqual(
       base.map((item) => item.title),
-      ['Чек-лист', 'Чек-лист феноменального урока', 'Чек-лист тьютора', 'Моя обратная связь', 'График посещения'],
+      ['Чек-лист очного урока', 'Чек-лист онлайн-урока', 'Чек-лист феноменального урока', 'Чек-лист тьютора', 'Моя обратная связь', 'График посещения'],
     );
     assert.equal(base.find((item) => item.title === 'Чек-лист тьютора')?.to, '/cabinet/feedback/form?form=tutor');
     assert.equal(isVisitChecklistNavItemCurrent('/cabinet/feedback/form', '/cabinet/feedback/form?form=tutor', '?form=tutor'), true);
     assert.equal(isVisitChecklistNavItemCurrent('/cabinet/feedback/form', VISIT_CHECKLIST_FORM_PATH, '?form=tutor'), false);
-    assert.equal(base.find((item) => item.title === 'Чек-лист')?.to, VISIT_CHECKLIST_FORM_PATH);
+    assert.equal(base.find((item) => item.title === 'Чек-лист очного урока')?.to, VISIT_CHECKLIST_FORM_PATH);
+    assert.equal(base.find((item) => item.title === 'Чек-лист онлайн-урока')?.to, '/cabinet/feedback/form?format=online');
+    assert.equal(isVisitChecklistNavItemCurrent('/cabinet/feedback/form', '/cabinet/feedback/form?format=online', '?format=online'), true);
+    assert.equal(isVisitChecklistNavItemCurrent('/cabinet/feedback/form', VISIT_CHECKLIST_FORM_PATH, '?format=online'), false);
+    assert.equal(isVisitChecklistNavItemCurrent('/cabinet/feedback/form', '/cabinet/feedback/form?format=online', ''), false);
+    assert.equal(isVisitChecklistNavItemCurrent('/cabinet/feedback/form', VISIT_CHECKLIST_FORM_PATH, '?format=Самоанализ'), true);
     assert.equal(base.find((item) => item.title === 'График посещения')?.to, LESSON_VISIT_SCHEDULE_PATH);
     assert.equal(LESSON_VISIT_SCHEDULE_PATH, '/cabinet/feedback/schedule');
 
