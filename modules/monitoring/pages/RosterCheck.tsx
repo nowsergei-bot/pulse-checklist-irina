@@ -262,7 +262,7 @@ export default function RosterCheck({ onLoaded }: { onLoaded?: () => void }) {
         <div className="mon-imp__actions">
           <input ref={input} type="file" accept=".xlsx" hidden onChange={e => pick(e.target.files?.[0])} />
           <button type="button" className="mon-btn mon-btn--ghost" disabled={busy} onClick={() => input.current?.click()}>Сверить файл Excel</button>
-          {report ? <button type="button" className="mon-btn mon-btn--ghost" disabled={busy} onClick={() => download(report, keep, fromIso).catch(e => setError((e as Error).message))}>Скачать отчёт Excel</button> : null}
+          {report ? <button type="button" className="mon-btn mon-btn--ghost" disabled={busy} onClick={() => download(report, keep, fromIso ?? null).catch(e => setError((e as Error).message))}>Скачать отчёт Excel</button> : null}
         </div>
       </div>
       {busy && !report ? <p className="mon-note">Читаем файл и сверяем составы…</p> : null}
