@@ -681,6 +681,11 @@ export type VisitCoverage = {
  * у которых за период есть хотя бы одно наблюдение. Самоанализ посещением не считается.
  * `staffUnits` (ID учителя анкеты → подразделения) может быть пустым: тогда фильтр по подразделению не действует.
  */
+/** Учителя для охвата «Посещено учителей»: без онлайн-наблюдений (13.12.2026), самоанализы остаются. */
+export function offlineCoverageTeachers<T extends { visits: ReportVisit[] }>(teachers: T[]): T[] {
+  return teachers.map((t) => ({ ...t, visits: t.visits.filter((v) => v.self || !v.online) }));
+}
+
 export function visitCoverage(
   teachers: { key: string; name: string; department: string; visits: ReportVisit[] }[],
   directory: Pick<LessonVisitDirectory, "teachers">,

@@ -88,6 +88,7 @@ import {
   growthZones,
   newTeacherStats,
   visitCoverage,
+  offlineCoverageTeachers,
   weeklyArrows,
   weeklyHint,
   trimTrailingEmptyWeeks,
@@ -2286,18 +2287,18 @@ export default function VisitChecklistReportDashboard({
       rows: rows.filter((v) => v.teacherKey === t.key),
       average: schoolAverage(rows.filter((v) => v.teacherKey === t.key)),
     }));
-  // Учитель, у которого за период только онлайн-уроки, не попадает в «Учителя без посещений»:
-  // он посещён, его уроки во вкладке «Онлайн-уроки».
-  const onlineOnlyKeys = new Set(
+  // Учитель, у которого за период были онлайн-уроки: в «Учителях без посещений» и «Не посещены за период»
+  // он с пометкой «был онлайн-урок», его онлайн-уроки во вкладке «Онлайн-уроки».
+  const onlineVisitedKeys = new Set(
     view === "online" || fromDynamics
       ? []
       : selectReportRows(report.visits, { department, format: "online" })
           .filter((v) => !v.self && (period === "all" || (v.date >= from && v.date <= to)))
           .map((v) => v.teacherKey),
   );
-  const resultGroups = teacherResultGroups(
-    teachers.filter((t) => t.rows.length > 0 || !onlineOnlyKeys.has(t.key)),
-  );
+  const resultGroups = teacherResultGroups(teachers);
+  const onlineMark = (key: string, visited: boolean) =>
+    !visited && onlineVisitedKeys.has(key) ? <small className="vcr-online-mark">был онлайн-урок</small> : null;
   const teacherRows = new Map(teachers.map((t) => [t.key, t.rows]));
   const teacherResultRows = resultGroups.flatMap((group) =>
     group.rows.map((row) => ({ ...row, groupKey: group.key })),
@@ -2409,7 +2410,8 @@ export default function VisitChecklistReportDashboard({
   const unit = params.get("reportUnit") || "";
   const unitOptions = coverageUnits(directory, staffUnits);
   const showUnits = unitOptions.length > 0;
-  const coverage = visitCoverage(report.teachers, directory, {
+  // «Посещено учителей» и «Не посещены за период»: только очные посещения, онлайн во вкладке «Онлайн-уроки».
+  const coverage = visitCoverage(offlineCoverageTeachers(report.teachers), directory, {
     from: period === "all" ? null : from,
     to: period === "all" ? null : to,
     department,
@@ -3196,6 +3198,7 @@ export default function VisitChecklistReportDashboard({
               <td>
                 {t.name}
                 {t.selfOnly && <small>есть самоанализ, посещения нет</small>}
+                {onlineMark(t.key, false)}
               </td>
               <td>{t.department}</td>
               {showUnits && (
@@ -4267,6 +4270,7 @@ export default function VisitChecklistReportDashboard({
                             >
                               {shortName(row.name)}
                             </button>
+                            {onlineMark(row.key, Boolean(teacherRows.get(row.key)?.length))}
                           </td>
                           <td>{row.department}</td>
                           <td>

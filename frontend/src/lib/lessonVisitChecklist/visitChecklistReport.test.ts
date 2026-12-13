@@ -2243,3 +2243,22 @@ test("онлайн-уроки считаются только во вкладк�
   assert.ok(!/>\s*Формат\{" "\}/.test(src));
   assert.ok(src.includes("format: reportFormatFor({ view, teacher, lessonId })"));
 });
+
+import { offlineCoverageTeachers, visitCoverage as visitCoverage13 } from "./reportPresentation.ts";
+
+test("«Посещено учителей» только по очным; учитель с одними онлайн-уроками в «без посещений» с пометкой «был онлайн-урок»", () => {
+  const rows = [onlineResponse(1, "онлайн (подключение к трансляции)"), onlineResponse(2, "просмотр записи"), offline12(3)];
+  const report = buildLessonReport(rows, formAll, directory, at12);
+  const onlineOnly = report.teachers.find((t) => t.visits.some((v) => v.id === 1))!;
+  const offline = report.teachers.find((t) => t.visits.some((v) => v.id === 3))!;
+  const all = visitCoverage13(report.teachers, directory);
+  const offlineOnly = visitCoverage13(offlineCoverageTeachers(report.teachers), directory);
+  assert.equal(offlineOnly.visited, all.visited - 1);
+  assert.equal(offlineOnly.total, all.total);
+  assert.ok(offlineOnly.notVisited.some((t) => t.key === onlineOnly.key));
+  assert.ok(!offlineOnly.notVisited.some((t) => t.key === offline.key));
+  const src = readFileSync(new URL("../../components/VisitChecklistReportDashboard.tsx", import.meta.url), "utf8");
+  assert.ok(src.includes("visitCoverage(offlineCoverageTeachers(report.teachers)"));
+  assert.ok(src.includes(">был онлайн-урок</small>"));
+  assert.ok(src.includes("const resultGroups = teacherResultGroups(teachers);"));
+});

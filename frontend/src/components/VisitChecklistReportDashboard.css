@@ -1520,3 +1520,9 @@ button.vcr-dyn-cell--link:focus-visible {
 .vcr-tutor-sheet dl {
   margin-top: 0.5rem;
 }
+
+/* «Учителя без посещений»: у учителя были только онлайн-уроки (они во вкладке «Онлайн-уроки»). */
+.vcr-online-mark {
+  color: #6b7280;
+  white-space: nowrap;
+}
