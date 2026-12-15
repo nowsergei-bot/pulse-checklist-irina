@@ -35,13 +35,17 @@ function sectionCode(text) {
 }
 
 // Столбец G «Допустимые значения» -> правило задания: 'int' (целые от 0 до максимума), 'half' (шаг 0,5),
-// 'zero_or_max' (только 0 или максимум). Пусто: 'int'. Возвращает null, если текст не понятен.
-// Понимает «0 / 1», «0 / 0,5 / 1», «0 / 2», «целые от 0 до 6», «целые».
+// 'zero_or_max' (только 0 или максимум), 'step2' (только чётные: 0, 2, 4 ... максимум). Пусто: 'int'.
+// Возвращает null, если текст не понятен.
+// Понимает «0 / 1», «0 / 0,5 / 1», «0 / 2», «0 / 2 / 4 / 6 / 8 / 10», «целые от 0 до 6», «целые», «чётные от 0 до 10».
+const STEP_RULES = { step2: 2 };
 function valuesRule(text, max) {
   const t = String(text || '').trim().toLowerCase().replace(/\s+/g, ' ');
   if (!t) return 'int';
   const words = t.match(/^целые(?: от 0 до (\d+))?$/);
   if (words) return !words[1] || Number(words[1]) === max ? 'int' : null;
+  const even = t.match(/^ч[её]тные(?: от 0 до (\d+))?$/);
+  if (even) return max % 2 === 0 && (!even[1] || Number(even[1]) === max) ? (max === 2 ? 'zero_or_max' : 'step2') : null;
   const list = t.split('/').map(x => x.trim().replace(',', '.'));
   if (!list.every(x => /^\d+(\.\d+)?$/.test(x))) return null;
   const values = [...new Set(list.map(Number))].sort((a, b) => a - b);
@@ -53,6 +57,7 @@ function valuesRule(text, max) {
   if (same(1)) return 'int';
   if (same(0.5)) return 'half';
   if (values.length === 2 && values[0] === 0 && values[1] === max) return 'zero_or_max';
+  if (max % 2 === 0 && same(2)) return 'step2';
   return null;
 }
 
@@ -77,7 +82,7 @@ function parseSpecSheet(cell) {
     if (!level) errors.push(`Строка ${row}: уровень «${raw.level}» не из справочника`);
     if (!Number.isInteger(points) || points < 1) errors.push(`Строка ${row}: балл должен быть целым числом от 1`);
     const values = Number.isInteger(points) && points >= 1 ? valuesRule(raw.values, points) : 'int';
-    if (!values) errors.push(`Строка ${row}: допустимые значения «${raw.values}» не подходят. Можно: целые от 0 до ${points}, шаг 0,5 или только 0 и ${points}`);
+    if (!values) errors.push(`Строка ${row}: допустимые значения «${raw.values}» не подходят. Можно: целые от 0 до ${points}, шаг 0,5 или только 0 и ${points}${points >= 4 && points % 2 === 0 ? ', или чётные (шаг 2)' : ''}`);
     if (section && level && values && Number.isInteger(points) && points >= 1) {
       tasks.push({ row, section, level, title: raw.title, max_points: points, focus: raw.focus || null, values, blank_label: raw.blank || null });
     }
@@ -149,4 +154,4 @@ function splitParts(tasks, typeCode = 'module') {
   return parts.map((p, i) => ({ ...p, sort: i + 1 }));
 }
 
-module.exports = { parseSpecSheet, matchFrame, frameRowsFromTasks, splitParts, cellText, valuesRule, FIRST_ROW, LAST_ROW, ROW_COLUMNS };
+module.exports = { STEP_RULES, parseSpecSheet, matchFrame, frameRowsFromTasks, splitParts, cellText, valuesRule, FIRST_ROW, LAST_ROW, ROW_COLUMNS };

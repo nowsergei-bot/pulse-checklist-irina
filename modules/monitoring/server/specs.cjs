@@ -182,6 +182,13 @@ async function saveSpec(db, files, user, userId, data) {
           [versionId, JSON.stringify(ruled), userId, name, rule],
         );
       }
+      // «Только чётные» (021): шаг 2.
+      await db.query(
+        `INSERT INTO monitoring.step_tasks (task_id, step, updated_by, updated_by_name)
+         SELECT t.id, 2, $3, $4 FROM monitoring.spec_tasks t JOIN json_to_recordset($2::json) AS x(sort integer, values text) ON x.sort = t.sort
+         WHERE t.version_id = $1 AND x.values = 'step2'`,
+        [versionId, JSON.stringify(ruled), userId, name],
+      );
     }
     return { status: 200, body: { spec_id: specId, version: r.rows[0] } };
   } catch (e) {
@@ -219,7 +226,8 @@ async function versionTasks(db, versionId) {
   const r = await db.query(
     `SELECT t.id, t.sort, p.name AS part, t.section, t.level, t.title, t.max_points, t.focus, t.blank_label,
             EXISTS (SELECT 1 FROM monitoring.half_point_tasks h WHERE h.task_id = t.id) AS half,
-            EXISTS (SELECT 1 FROM monitoring.zero_or_max_tasks z WHERE z.task_id = t.id) AS zero_or_max
+            EXISTS (SELECT 1 FROM monitoring.zero_or_max_tasks z WHERE z.task_id = t.id) AS zero_or_max,
+            (SELECT s.step FROM monitoring.step_tasks s WHERE s.task_id = t.id) AS step
      FROM monitoring.spec_tasks t JOIN monitoring.spec_parts p ON p.id = t.part_id
      WHERE t.version_id = $1 ORDER BY t.sort`,
     [versionId],
@@ -234,8 +242,9 @@ async function setHalf(db, userId, taskId, data) {
   const task = (await db.query('SELECT id FROM monitoring.spec_tasks WHERE id = $1', [taskId])).rows[0];
   if (!task) return bad('Задание не найдено', 404);
   if (data.half) {
-    // У задания либо «0,5», либо «только 0 или максимум» (миграция 017).
+    // У задания одно правило: «0,5», «только 0 или максимум» (017) или шаг (021).
     await db.query('DELETE FROM monitoring.zero_or_max_tasks WHERE task_id = $1', [taskId]);
+    await db.query('DELETE FROM monitoring.step_tasks WHERE task_id = $1', [taskId]);
     const named = await db.query('SELECT full_name FROM pulse_read.users WHERE id = $1 AND full_name IS NOT NULL LIMIT 1', [userId]);
     await db.query(
       `INSERT INTO monitoring.half_point_tasks (task_id, updated_by, updated_by_name) VALUES ($1, $2, $3)
@@ -255,9 +264,11 @@ async function userName(db, userId) {
   return named.rows[0] ? named.rows[0].full_name : '';
 }
 
-// Допустимые значения задания (data_admin): 'int' целые от 0 до максимума, 'half' шаг 0,5, 'zero_or_max' только 0 или максимум.
-// Как и «можно 0,5», меняется и в утверждённой версии. Нельзя, если уже внесённые баллы под новое правило не подходят.
-const VALUE_RULES = ['int', 'half', 'zero_or_max'];
+// Допустимые значения задания (data_admin): 'int' целые от 0 до максимума, 'half' шаг 0,5, 'zero_or_max' только 0 или максимум,
+// 'step2' только чётные (0, 2, 4 ... максимум).
+// Как и «можно 0,5», меняется и в утверждённой версии. Нельзя, если уже внесённые баллы под новое правило не подходят:
+// тогда ничего не меняется, а в ответе группы и сколько баллов в каждой не подходят.
+const VALUE_RULES = ['int', 'half', 'zero_or_max', 'step2'];
 async function setValues(db, userId, taskId, data) {
   const rule = data && data.values;
   if (!VALUE_RULES.includes(rule)) return bad('Выберите допустимые значения');
@@ -265,15 +276,31 @@ async function setValues(db, userId, taskId, data) {
   if (!task) return bad('Задание не найдено', 404);
   const max = Number(task.max_points);
   if (rule === 'zero_or_max' && max < 2) return bad('«Только 0 или максимум» нужно в заданиях от 2 баллов. В задании на 1 балл и так 0 или 1.');
+  if (rule === 'step2' && (max < 4 || max % 2 !== 0)) {
+    return bad(max === 2 ? 'В задании на 2 балла выберите «только 0 или 2».' : `«Только чётные» подходит, если максимум чётный. В задании максимум ${max}.`);
+  }
   const wrong = rule === 'half' ? 'false'
     : rule === 'int' ? 'score <> trunc(score)'
+    : rule === 'step2' ? 'mod(score::numeric, 2) <> 0'
     : 'score <> 0 AND score <> $2';
-  const used = (await db.query(`SELECT count(*)::int AS n FROM monitoring.task_scores WHERE task_id = $1 AND score IS NOT NULL AND (${wrong}) AND $2::float8 IS NOT NULL`, [taskId, max])).rows[0].n;
-  if (used) return bad(`Уже внесено баллов, которые не подходят: ${used}. Сначала исправьте их.`);
+  const used = (await db.query(
+    `SELECT coalesce(g.title, g.code, s.group_id::text) AS title, count(*)::int AS n
+     FROM monitoring.task_scores s LEFT JOIN pulse_read.groups g ON g.id = s.group_id
+     WHERE s.task_id = $1 AND s.score IS NOT NULL AND (${wrong.replace(/score/g, 's.score')}) AND $2::float8 IS NOT NULL
+     GROUP BY 1 ORDER BY 1`,
+    [taskId, max],
+  )).rows;
+  if (used.length) {
+    const total = used.reduce((a, r) => a + r.n, 0);
+    return bad(`Правило не изменено: уже внесено баллов, которые не подходят: ${total} (${used.map(r => `${r.title}: ${r.n}`).join(', ')}). Сначала исправьте их.`);
+  }
   const name = await userName(db, userId);
   await db.query('DELETE FROM monitoring.half_point_tasks WHERE task_id = $1', [taskId]);
   await db.query('DELETE FROM monitoring.zero_or_max_tasks WHERE task_id = $1', [taskId]);
-  if (rule !== 'int') {
+  await db.query('DELETE FROM monitoring.step_tasks WHERE task_id = $1', [taskId]);
+  if (rule === 'step2') {
+    await db.query('INSERT INTO monitoring.step_tasks (task_id, step, updated_by, updated_by_name) VALUES ($1, 2, $2, $3)', [taskId, userId, name]);
+  } else if (rule !== 'int') {
     await db.query(`INSERT INTO monitoring.${rule === 'half' ? 'half_point_tasks' : 'zero_or_max_tasks'} (task_id, updated_by, updated_by_name) VALUES ($1, $2, $3)`, [taskId, userId, name]);
   }
   return { status: 200, body: { ok: true, values: rule } };

@@ -6,7 +6,7 @@ import Dialog from './Dialog';
 import { GroupName, STATUS_NAMES, versionLabel } from './labels';
 
 type Part = { id: number; code: string; name: string; held_on: string | null };
-type Task = { id: number; part_id: number; sort: number; section: string; section_label?: string; level: string; level_name: string | null; title: string; max_points: number; focus?: string | null; half?: boolean; zero_or_max?: boolean; blank_label?: string | null };
+type Task = { id: number; part_id: number; sort: number; section: string; section_label?: string; level: string; level_name: string | null; title: string; max_points: number; focus?: string | null; half?: boolean; zero_or_max?: boolean; step?: number | null; blank_label?: string | null };
 type Student = {
   id: number; full_name: string; result: Result; gentle?: boolean;
   scores: Record<string, number | null>; absent: Record<string, boolean>; foreign: Record<string, string>;
@@ -40,9 +40,19 @@ const SAVE_TEXT: Record<SaveState, string> = {
 
 // Название из спецификации часто повторяет раздел и уровень («Listening: базовый»); тогда оно только в подсказке.
 const norm = (v: string) => v.toLowerCase().replace(/[^a-zа-яё0-9]+/g, ' ').trim();
-// Допустимые значения задания (как server/lib/values.cjs): целые, шаг 0,5 или только 0 и максимум.
+// Допустимые значения задания (как server/lib/values.cjs): целые, шаг 0,5, только 0 и максимум или шаг 2 (только чётные).
 const taskName = (t: Task) => (/^задани/i.test(t.title.trim()) ? t.title.trim() : /^\d+\s*-\s*\d+$/.test(t.title.trim()) ? `Задания ${t.title.trim()}` : `Задание ${t.title.trim()}`);
-const valuesText = (t: Task) => (t.zero_or_max ? `только 0 или ${t.max_points}` : t.half ? `от 0 до ${t.max_points}, шаг 0,5` : `целое число от 0 до ${t.max_points}`);
+// Название клетки в подсказке и сообщении: «Задание 27» или для блока «Grammar, Task 2, 26-30».
+const cellName = (t: Task) => (/^(задани|\d)/i.test(t.title.trim()) || !(t.blank_label || /^(\w+ )?(task|ex)\b/i.test(t.title.trim())) ? `${taskName(t)}${t.blank_label ? ` (в бланке ${t.blank_label})` : ''}` : `${t.section_label || t.section}, ${shortLabel(t)}`);
+const stepOf = (t: Task) => (Number(t.step) > 1 ? Number(t.step) : 0);
+function stepValues(max: number, step: number) {
+  const list: number[] = [];
+  for (let v = 0; v <= max; v += step) list.push(v);
+  return list.length > 6 ? `0, ${step}, ${2 * step} ... ${max} (шаг ${step})` : `${list.slice(0, -1).join(', ')} или ${list[list.length - 1]}`;
+}
+const valuesText = (t: Task) => (t.zero_or_max ? `только 0 или ${t.max_points}`
+  : stepOf(t) ? `только ${stepOf(t) === 2 ? 'чётные: ' : ''}${stepValues(t.max_points, stepOf(t))}`
+    : t.half ? `от 0 до ${t.max_points}, шаг 0,5` : `целое число от 0 до ${t.max_points}`);
 
 const sameTitle = (t: Task) => norm(t.title) === norm(`${t.section} ${t.level_name || t.level}`);
 
@@ -403,7 +413,7 @@ export default function SheetPage({ base, workId, groupId }: { base: string; wor
                     value={bad ? bad.text : value === null ? '' : decimal(value)}
                     disabled={!rowEditable || isAbsent}
                     readOnly={Boolean(foreign)}
-                    title={foreign ? `Внесено в другой группе: ${foreign}` : `${taskName(t)}${t.blank_label ? ` (в бланке ${t.blank_label})` : ''}: ${valuesText(t)}`}
+                    title={foreign ? `Внесено в другой группе: ${foreign}` : `${cellName(t)}: ${valuesText(t)}`}
                     aria-label={`${s.full_name}, ${t.title}, из ${t.max_points}`}
                     aria-invalid={bad ? true : undefined}
                     onFocus={e => e.target.select()}
@@ -417,8 +427,9 @@ export default function SheetPage({ base, workId, groupId }: { base: string; wor
                       // «Только 0 или максимум»: например, 0 или 2 в заданиях 11 класса на 2 балла.
                       const ok = t.half ? /^\d+([.,][05])?$/.test(v) : /^\d+$/.test(v);
                       const num = Number(v.replace(',', '.'));
-                      if (!ok || num > t.max_points || (t.zero_or_max && num !== 0 && num !== t.max_points)) {
-                        setWrong({ cell, text: e.target.value, message: `${taskName(t)}: ${valuesText(t)}` });
+                      // Шаг 2: в блоке из заданий по 2 балла только чётные (0, 2, 4 ... 10).
+                      if (!ok || num > t.max_points || (t.zero_or_max && num !== 0 && num !== t.max_points) || (stepOf(t) && num % stepOf(t) !== 0)) {
+                        setWrong({ cell, text: e.target.value, message: `${cellName(t)}: ${valuesText(t)}` });
                         return;
                       }
                       setWrong(null);
@@ -588,6 +599,7 @@ export default function SheetPage({ base, workId, groupId }: { base: string; wor
                       {t.blank_label ? <span className="mon-sheet__blank" title="Номер в бланке теста">{t.blank_label}</span> : null}
                       {t.max_points === 1 ? null : <span className="mon-sheet__max">из {t.max_points}</span>}
                       {t.half ? <span className="mon-sheet__half">0,5</span> : null}
+                      {stepOf(t) ? <span className="mon-sheet__half">шаг {stepOf(t)}</span> : null}
                       {t.zero_or_max ? <span className="mon-sheet__half">0 или {t.max_points}</span> : null}
                     </th>
                   ) : (
@@ -601,6 +613,7 @@ export default function SheetPage({ base, workId, groupId }: { base: string; wor
                       ) : null}
                       <span className="mon-sheet__max">из {t.max_points}</span>
                       {t.half ? <span className="mon-sheet__half">шаг 0,5</span> : null}
+                      {stepOf(t) ? <span className="mon-sheet__half">шаг {stepOf(t)}</span> : null}
                       {t.zero_or_max ? <span className="mon-sheet__half">0 или {t.max_points}</span> : null}
                     </th>
                   )

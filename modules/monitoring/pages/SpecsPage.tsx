@@ -7,8 +7,8 @@ type Type = { id: number; code: string; name: string };
 type Version = { id: number; version: number; status: 'draft' | 'approved'; max_points: number; frame_name: string; tasks: number; works: number };
 type Spec = { id: number; title: string; type_name: string; versions: Version[] };
 type SpecsData = { types: Type[]; specs: Spec[] };
-type Values = 'int' | 'half' | 'zero_or_max';
-type Task = { id?: number; half?: boolean; zero_or_max?: boolean; values?: Values; blank_label?: string | null; sort?: number; row?: number; part: string; section: string; level: string; title: string; max_points: number; focus: string | null };
+type Values = 'int' | 'half' | 'zero_or_max' | 'step2';
+type Task = { id?: number; half?: boolean; zero_or_max?: boolean; step?: number | null; values?: Values; blank_label?: string | null; sort?: number; row?: number; part: string; section: string; level: string; title: string; max_points: number; focus: string | null };
 type Preview = {
   spec_title: string; class_hint: string | null; dates: { writing: string | null; test: string | null };
   tasks: Task[]; max_points: number; errors: string[];
@@ -24,8 +24,8 @@ function formatDate(value: string | null) {
 }
 
 // Допустимые значения задания: из файла (столбец G) или отметок в базе.
-const valuesOf = (t: Task): Values => t.values || (t.zero_or_max ? 'zero_or_max' : t.half ? 'half' : 'int');
-const valuesLabel = (t: Task, v: Values) => (v === 'zero_or_max' ? `только 0 или ${t.max_points}` : v === 'half' ? 'шаг 0,5' : `целые 0-${t.max_points}`);
+const valuesOf = (t: Task): Values => t.values || (t.zero_or_max ? 'zero_or_max' : t.half ? 'half' : Number(t.step) === 2 ? 'step2' : 'int');
+const valuesLabel = (t: Task, v: Values) => (v === 'zero_or_max' ? `только 0 или ${t.max_points}` : v === 'half' ? 'шаг 0,5' : v === 'step2' ? `шаг 2 (0, 2 ... ${t.max_points})` : `целые 0-${t.max_points}`);
 
 export function TasksTable({ tasks, total, onValues, busy }: { tasks: Task[]; total?: number; onValues?: (task: Task, values: Values) => void; busy?: number | null }) {
   const blank = tasks.some(t => t.blank_label);
@@ -50,6 +50,7 @@ export function TasksTable({ tasks, total, onValues, busy }: { tasks: Task[]; to
                     <option value="int">{valuesLabel(t, 'int')}</option>
                     <option value="half">{valuesLabel(t, 'half')}</option>
                     {t.max_points > 1 || v === 'zero_or_max' ? <option value="zero_or_max">{valuesLabel(t, 'zero_or_max')}</option> : null}
+                    {(t.max_points >= 4 && t.max_points % 2 === 0) || v === 'step2' ? <option value="step2">{valuesLabel(t, 'step2')}</option> : null}
                   </select>
                 ) : <span className={v === 'int' ? 'mon-muted' : undefined}>{valuesLabel(t, v)}</span>}
               </td>
@@ -219,7 +220,7 @@ export default function SpecsPage() {
   const [busy, setBusy] = useState(false);
   const [halfBusy, setHalfBusy] = useState<number | null>(null);
 
-  // Допустимые значения задания (целые, шаг 0,5, только 0 или максимум): меняются и в утверждённой версии.
+  // Допустимые значения задания (целые, шаг 0,5, только 0 или максимум, шаг 2): меняются и в утверждённой версии.
   async function setValues(task: Task, values: Values) {
     if (!task.id) return;
     setHalfBusy(task.id); setMessage('');

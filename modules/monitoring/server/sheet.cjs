@@ -73,7 +73,8 @@ async function structure(db, work, groupId) {
   const tasks = (await db.query(
     `SELECT t.id, t.part_id, t.sort, t.section, t.level, l.name AS level_name, t.title, t.max_points, t.focus, t.blank_label,
             EXISTS (SELECT 1 FROM monitoring.half_point_tasks h WHERE h.task_id = t.id) AS half,
-            EXISTS (SELECT 1 FROM monitoring.zero_or_max_tasks z WHERE z.task_id = t.id) AS zero_or_max
+            EXISTS (SELECT 1 FROM monitoring.zero_or_max_tasks z WHERE z.task_id = t.id) AS zero_or_max,
+            (SELECT s.step FROM monitoring.step_tasks s WHERE s.task_id = t.id) AS step
      FROM monitoring.spec_tasks t LEFT JOIN monitoring.levels l ON l.code = t.level
      WHERE t.version_id = $1 ORDER BY t.sort`,
     [versionId],
@@ -288,7 +289,7 @@ async function saveSheet(db, userId, caps, workId, data) {
       const task = tasks.get(Number(c.task_id));
       if (!task) { errors.push('Задание не из этой работы'); continue; }
       const score = c.score === null || c.score === '' ? null : Number(c.score);
-      // Допустимые значения задания: целые, шаг 0,5 (half_point_tasks) или только 0 и максимум (zero_or_max_tasks).
+      // Допустимые значения задания: целые, шаг 0,5 (half_point_tasks), только 0 и максимум (zero_or_max_tasks), шаг 2 (step_tasks).
       const wrong = scoreError(task, score);
       if (wrong) { errors.push(wrong); continue; }
       const absentElsewhere = foreignAbsent.get(`${studentId}:${task.part_id}`);
