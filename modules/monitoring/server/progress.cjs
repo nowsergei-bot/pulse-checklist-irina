@@ -149,8 +149,10 @@ async function workResults(db, work) {
   const specs = await groupSpecs(db, work.id);
   const byGroup = new Map();
   for (const g of specs.keys()) byGroup.set(g, await structure(db, work, g));
-  const scores = (await db.query('SELECT student_id, task_id, group_id, score FROM monitoring.task_scores WHERE work_id = $1', [work.id])).rows;
-  const absent = (await db.query("SELECT student_id, part_id, group_id FROM monitoring.part_status WHERE work_id = $1 AND status = 'absent'", [work.id])).rows;
+  // Только группы работы: баллы группы, снятой с работы, сохранены, но не считаются.
+  const inWork = 'group_id IN (SELECT group_id FROM monitoring.work_groups WHERE work_id = $1)';
+  const scores = (await db.query(`SELECT student_id, task_id, group_id, score FROM monitoring.task_scores WHERE work_id = $1 AND ${inWork}`, [work.id])).rows;
+  const absent = (await db.query(`SELECT student_id, part_id, group_id FROM monitoring.part_status WHERE work_id = $1 AND status = 'absent' AND ${inWork}`, [work.id])).rows;
   const byStudent = new Map();
   const get = (id) => {
     if (!byStudent.has(id)) byStudent.set(id, { scores: new Map(), absent: new Set(), groups: new Map() });

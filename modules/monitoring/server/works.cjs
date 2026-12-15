@@ -147,7 +147,21 @@ async function getWork(db, workId) {
   // Группы, у которых уже есть результаты: им нельзя сменить или снять свою спецификацию.
   const withResults = [];
   for (const g of work.groups) if (await hasResults(db, workId, [Number(g)])) withResults.push(Number(g));
-  return { status: 200, body: { work: { ...work, has_results: withResults.length > 0, groups_with_results: withResults } } };
+  // Сколько учеников с баллами или отметкой «отсутствовал» по каждой группе, где они внесены,
+  // в том числе по группам, снятым с работы (их баллы сохранены).
+  const counted = (await db.query(
+    `SELECT x.group_id, coalesce(g.title, g.code) AS title, g.campus, count(DISTINCT x.student_id)::int AS n,
+            EXISTS (SELECT 1 FROM monitoring.work_groups wg WHERE wg.work_id = $1 AND wg.group_id = x.group_id) AS in_work
+     FROM (SELECT student_id, group_id FROM monitoring.task_scores WHERE work_id = $1 AND score IS NOT NULL
+           UNION SELECT student_id, group_id FROM monitoring.part_status WHERE work_id = $1 AND status = 'absent') x
+     LEFT JOIN pulse_read.groups g ON g.id = x.group_id
+     GROUP BY x.group_id, g.title, g.code, g.campus ORDER BY 2`,
+    [workId],
+  )).rows;
+  const groupScores = Object.fromEntries(counted.filter(r => r.in_work).map(r => [r.group_id, r.n]));
+  const removedWithScores = counted.filter(r => !r.in_work)
+    .map(r => ({ id: Number(r.group_id), title: r.title || `группа ${r.group_id}`, digital: r.campus === 'digital', students: r.n }));
+  return { status: 200, body: { work: { ...work, has_results: withResults.length > 0, groups_with_results: withResults, group_scores: groupScores, removed_with_scores: removedWithScores } } };
 }
 
 function cleanDates(dates) {
@@ -230,7 +244,9 @@ async function updateWork(db, workId, data, userId = null) {
   }
   const before = (await db.query('SELECT group_id FROM monitoring.work_groups WHERE work_id = $1', [workId])).rows.map(r => Number(r.group_id));
   const removed = before.filter(id => !c.chosen.some(g => g.id === id));
-  if (removed.length && await hasResults(db, workId, removed)) {
+  // Группу с результатами снимают только явно (keep_scores): её баллы остаются в базе, но в работе и в подсчётах
+  // больше не участвуют (задание Иры 15.12: группа внесла баллы в чужую работу «Модуль 2»).
+  if (removed.length && !data.keep_scores && await hasResults(db, workId, removed)) {
     return bad('Группу нельзя убрать из работы: по ней уже есть результаты', 409);
   }
 

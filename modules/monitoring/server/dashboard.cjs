@@ -174,7 +174,7 @@ async function workData(db, data, option) {
     maxes.add(Number(work.max_points));
     const cols = taskColumns(struct.tasks, ege);
     for (const c of cols) for (const m of MODES) addColumn(columns[m], c[m].key, c[m].label, m === 'tasks' ? { hint: c.tasks.hint } : m === 'levels' ? { level: c.levels.level, section: c.levels.section } : {});
-    const absent = new Set((await db.query("SELECT DISTINCT student_id FROM monitoring.part_status WHERE work_id = $1 AND status = 'absent'", [work.id])).rows.map(r => Number(r.student_id)));
+    const absent = new Set((await db.query("SELECT DISTINCT student_id FROM monitoring.part_status WHERE work_id = $1 AND status = 'absent' AND group_id IN (SELECT group_id FROM monitoring.work_groups WHERE work_id = $1)", [work.id])).rows.map(r => Number(r.student_id)));
     const wg = (await db.query(
       `SELECT g.id, coalesce(g.title, g.code) AS title, g.campus FROM monitoring.work_groups wg JOIN pulse_read.groups g ON g.id = wg.group_id
        WHERE wg.work_id = $1 AND g.archived_at IS NULL ORDER BY g.campus = 'digital', coalesce(g.title, g.code)`,

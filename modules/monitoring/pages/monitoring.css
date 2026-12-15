@@ -72,6 +72,16 @@
 .mon-err {
   color: var(--mon-red);
 }
+.mon-note--warn {
+  margin: 0 0 1rem;
+  padding: 0.6rem 0.8rem;
+  border-left: 3px solid var(--mon-red);
+  background: rgba(127, 10, 16, 0.05);
+  color: var(--mon-ink);
+}
+.mon-check .mon-muted {
+  font-size: 0.8rem;
+}
 
 /* Кнопки и поля: как .btn раздела английского, без системного вида. */
 .mon-btn {

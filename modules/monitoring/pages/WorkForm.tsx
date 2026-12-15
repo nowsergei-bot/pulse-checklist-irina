@@ -21,6 +21,9 @@ type Work = {
   scale_id: number | null; status: string; is_test: boolean; dates: Record<string, string> | null; groups: number[]; has_results: boolean;
   // Своя спецификация группы: group_id -> версия; группы с результатами (им спецификацию не сменить).
   group_specs?: Record<string, number>; groups_with_results?: number[];
+  // Сколько учеников с баллами по группам работы; группы, снятые с работы, чьи баллы сохранены.
+  group_scores?: Record<string, number>;
+  removed_with_scores?: { id: number; title: string; digital: boolean; students: number }[];
 };
 
 // Даты в форме в виде ДД.ММ.ГГГГ, на сервер уходят как ГГГГ-ММ-ДД.
@@ -164,7 +167,7 @@ export default function WorkForm({ base, workId }: { base: string; workId?: numb
     setBusy(true); setError('');
     const body = {
       type_id: typeId, title, academic_year_id: yearId ?? o?.year_id, parallels, spec_version_id: versionId, scale_id: graded && scaleId !== NO_MARK ? scaleId : null, no_mark: graded && scaleId === NO_MARK,
-      status, is_test: isTest, groups, dates: iso,
+      status, is_test: isTest, groups, dates: iso, keep_scores: removing.length > 0,
       ...(workId ? { group_specs: Object.fromEntries(Object.entries(groupSpecs).filter(([g]) => groups.includes(Number(g)))) } : {}),
     };
     try {
@@ -184,6 +187,9 @@ export default function WorkForm({ base, workId }: { base: string; workId?: numb
   if (!o || !ready) return <p className="mon-note">Загружаем…</p>;
   const locked = Boolean(work?.has_results);
   const count = parallels.length;
+  const scored = (id: number) => Number(work?.group_scores?.[id] || 0);
+  const removing = (work?.groups || []).filter(id => !groups.includes(id) && scored(id) > 0)
+    .map(id => ({ id, title: o.groups.find(g => g.id === id)?.title || `группа ${id}`, students: scored(id) }));
 
   return (
     <div className="mon-form">
@@ -270,6 +276,7 @@ export default function WorkForm({ base, workId }: { base: string; workId?: numb
                 <label key={g.id} className="mon-check">
                   <input type="checkbox" checked={groups.includes(g.id)} onChange={() => setGroups(groups.includes(g.id) ? groups.filter(id => id !== g.id) : [...groups, g.id])} />
                   <GroupName group={g} />
+                  {scored(g.id) ? <span className="mon-muted">с баллами: {scored(g.id)}</span> : null}
                 </label>
               ))}
               {!list.length ? <span className="mon-muted">Нет текущих групп</span> : null}
@@ -277,6 +284,24 @@ export default function WorkForm({ base, workId }: { base: string; workId?: numb
           </div>
         );
       })}
+
+      {removing.length ? (
+        <div className="mon-note mon-note--warn" role="status">
+          Снимаются с работы группы с баллами: {removing.map(r => `${r.title} (учеников с баллами: ${r.students})`).join(', ')}.
+          Баллы не удаляются: они сохранятся в базе, но в этой работе, на дашборде и в динамике учитываться не будут.
+          Учитель группы перестанет видеть эту работу.
+        </div>
+      ) : null}
+
+      {work?.removed_with_scores?.length ? (
+        <div className="mon-field">
+          <span className="mon-label">Сняты с работы, баллы сохранены</span>
+          <span className="mon-muted mon-field__text">
+            {work.removed_with_scores.map(r => `${r.title}${r.digital && !/ЦГ/.test(r.title) ? ' (ЦГ)' : ''}, учеников с баллами: ${r.students}`).join('; ')}.
+            Если снова отметить группу, её баллы вернутся в работу.
+          </span>
+        </div>
+      ) : null}
 
       {workId ? <GroupSpecs
         groups={(o.groups || []).filter(g => groups.includes(g.id))}
