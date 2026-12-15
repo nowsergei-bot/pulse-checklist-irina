@@ -1,4 +1,10 @@
 import { API_BASE, apiFetch, adminHeaders, parseJson, apiErrText } from './http';
+import type { LessonVisitChecklistConfig, LessonVisitDirectory, LessonVisitResponseRow } from '../lib/lessonVisitChecklist/types';
+import type {
+  LessonReportDelivery,
+  TeacherLessonReport,
+  TeacherReportFormat,
+} from '../lib/lessonVisitChecklist/reportPresentation';
 
 export type VisitReportRecord = {
   checklist: { checklist_id: string; lesson_id: string; revision: number; source: string; form_version: string;
@@ -34,15 +40,15 @@ async function request<T>(path: string, body?: unknown): Promise<T> {
 }
 export const previewVisitReport = (lessonId: string, comment: string) => request<VisitReportSnapshot>(`/lessons/${encodeURIComponent(lessonId)}/preview`, { comment });
 /**
- * Временно: руководители кафедр не отправляют обратную связь учителям (с 09.11.2026).
- * Чтобы снова включить отправку, поставить true здесь и в backend/functions/lib/visit-report-delivery.js.
+ * Отправка отчёта по уроку учителю (раздел «Отчёты по урокам кафедры», ТЗ 15.12.2026). Выключена с 09.11.2026.
+ * Чтобы включить, поставить true здесь и в backend/functions/lib/visit-report-delivery.js.
  */
-export const TEACHER_FEEDBACK_SENDING_ENABLED = false;
+export const TEACHER_FEEDBACK_SENDING_ENABLED = true;
 export const TEACHER_FEEDBACK_SENDING_DISABLED_MESSAGE = 'Отправка обратной связи учителям временно недоступна';
-export const sendVisitReport = (snapshotId: string, requestKey: string) =>
-  TEACHER_FEEDBACK_SENDING_ENABLED
-    ? request<VisitReportSnapshot>('/send', { snapshot_id: snapshotId, request_key: requestKey })
-    : Promise.reject(new Error(TEACHER_FEEDBACK_SENDING_DISABLED_MESSAGE));
+/** Прежняя отправка через «урок v3» закрыта: учителю уходил бы сырой чек-лист с баллами и ФИО. */
+export const LEGACY_SENDING_CLOSED_MESSAGE = 'Отчёт учителю отправляется из раздела «Отчёты по урокам кафедры»';
+export const sendVisitReport = (_snapshotId: string, _requestKey: string) =>
+  Promise.reject(new Error(LEGACY_SENDING_CLOSED_MESSAGE));
 export const visitReportStatus = (lessonId: string) => request<{ status: string; sent_at?: string; sender_user_id?: number; sender_name?: string; error?: string }>(`/lessons/${encodeURIComponent(lessonId)}/status`);
 export const listMyVisitReports = () => request<{ reports: VisitReportListItem[] }>('/me');
 export const getMyVisitReport = (snapshotId: string) => request<VisitReportSnapshot>(`/me/${encodeURIComponent(snapshotId)}`);
@@ -78,4 +84,103 @@ export async function downloadVisitReportExcel(params: URLSearchParams, kind: 'f
   const link = document.createElement('a');
   link.href = url; link.download = `Пульс-${kind}.xlsx`; link.click();
   setTimeout(() => URL.revokeObjectURL(url),1000);
+}
+
+/* ───────────── «Отчёты по урокам кафедры» и «Моя обратная связь» (ТЗ 15.12.2026) ───────────── */
+
+export type LessonReportsSection = {
+  project_id: number;
+  access: { all: boolean; departments: string[]; canSend: boolean; canSetFormat: boolean };
+  sendingEnabled: boolean;
+  format: TeacherReportFormat;
+  formatLog?: { at: string; by: string; value: TeacherReportFormat }[];
+  checklist: LessonVisitChecklistConfig;
+  directory: LessonVisitDirectory;
+  responses: LessonVisitResponseRow[];
+  /** id учителя справочника → есть ли у него учётная запись в Пульсе. */
+  linkedTeachers: Record<string, boolean>;
+  lessons: Record<string, { viewed_by_me: string | null; deliveries: LessonReportDelivery[] }>;
+};
+export type MyLessonReport = {
+  id: string;
+  lesson_key: string;
+  version: number;
+  updated: boolean;
+  latest: boolean;
+  sent_at: string;
+  opened_at: string | null;
+  format: TeacherReportFormat;
+  report: TeacherLessonReport;
+};
+
+/** Ошибка с текстом сервера и его дополнительными полями (например, текущим форматом). */
+export class LessonReportError extends Error {
+  constructor(message: string, readonly status: number, readonly details: Record<string, unknown>) {
+    super(message);
+  }
+}
+
+const LESSON_REPORTS_URL = `${API_BASE}/api/visit-checklist-dashboard/teachers/__lesson_reports__`;
+async function lessonReportsCall<T>(url: string, body?: unknown): Promise<T> {
+  const response = await apiFetch(url, {
+    method: body === undefined ? 'GET' : 'PATCH',
+    headers: adminHeaders(),
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+  });
+  const payload = await parseJson<T & { error?: string; message?: string }>(response);
+  if (!response.ok) {
+    throw new LessonReportError(apiErrText(payload, response.statusText), response.status, (payload || {}) as Record<string, unknown>);
+  }
+  return payload;
+}
+
+export const getLessonReportsSection = () => lessonReportsCall<LessonReportsSection>(LESSON_REPORTS_URL);
+export const markLessonReportViewed = (lessonKey: string, responseIds: number[]) =>
+  lessonReportsCall<{ ok: boolean; viewed_at: string }>(LESSON_REPORTS_URL, { action: 'viewed', lesson_key: lessonKey, response_ids: responseIds });
+export const sendLessonReport = (body: {
+  lessonKey: string;
+  responseIds: number[];
+  fingerprint: string;
+  format: TeacherReportFormat;
+  snapshot: TeacherLessonReport;
+  requestKey: string;
+}) =>
+  TEACHER_FEEDBACK_SENDING_ENABLED
+    ? lessonReportsCall<LessonReportDelivery & { repeated?: boolean }>(LESSON_REPORTS_URL, {
+        action: 'send',
+        lesson_key: body.lessonKey,
+        response_ids: body.responseIds,
+        fingerprint: body.fingerprint,
+        format: body.format,
+        snapshot: body.snapshot,
+        request_key: body.requestKey,
+      })
+    : Promise.reject(new Error(TEACHER_FEEDBACK_SENDING_DISABLED_MESSAGE));
+export const setTeacherReportFormat = (format: TeacherReportFormat) =>
+  lessonReportsCall<{ format: TeacherReportFormat; formatLog: { at: string; by: string; value: TeacherReportFormat }[] }>(
+    LESSON_REPORTS_URL,
+    { action: 'set_format', format },
+  );
+export const openMyLessonReport = (reportId: string) =>
+  lessonReportsCall<{ id: string; opened_at: string }>(`${API_BASE}/api/visit-checklist-dashboard/teachers/__my_lesson_reports__`, {
+    action: 'opened',
+    report_id: reportId,
+  });
+
+/**
+ * Меню кабинета строится без запросов: раз за сессию страница чек-листа узнаёт у сервера,
+ * открыт ли раздел «Отчёты по урокам кафедры», и запоминает ответ для пункта меню.
+ */
+export async function refreshLessonReportsMenuOnce(): Promise<void> {
+  const flag = 'pulse.lessonReportsMenuChecked';
+  try {
+    if (typeof sessionStorage === 'undefined' || sessionStorage.getItem(flag)) return;
+    sessionStorage.setItem(flag, '1');
+    const { getVisitChecklistDashboardMe } = await import('./visitChecklist');
+    const { cacheLessonReportsMenu } = await import('../lib/visitChecklistNav');
+    const me = await getVisitChecklistDashboardMe();
+    cacheLessonReportsMenu({ allowed: me.lessonReportsAccess.allowed });
+  } catch {
+    /* меню без пункта, раздел по-прежнему открывается по ссылке из уведомления */
+  }
 }

@@ -14,6 +14,7 @@ import {
   type PhenomenonWeekAi,
 } from '../../api/visitChecklist';
 import { API_BASE, parseJson, sessionHeaders } from '../../api/http';
+import { refreshLessonReportsMenuOnce } from '../../api/visitReportDelivery';
 import PersonSelectField from '../../components/corporate/PersonSelectField';
 import PublicCampusSlideshow from '../../components/PublicCampusSlideshow';
 import { Badge, Empty, PercentBar, Table } from '../../components/VisitChecklistReportDashboard';
@@ -146,6 +147,10 @@ function MainCabinetForm() {
   const [token, setToken] = useState(tokenFromQuery || LESSON_VISIT_PUBLIC_FORM_TOKEN);
   // Кнопка феноменального урока: всем после открытия, до этого только участникам пробного доступа.
   const [showPhenomenon, setShowPhenomenon] = useState(phenomenonMenuVisible);
+  // Пункт меню «Отчёты по урокам кафедры»: раз за сессию спрашиваем сервер, открыт ли раздел.
+  useEffect(() => {
+    void refreshLessonReportsMenuOnce();
+  }, []);
 
   useEffect(() => {
     let cancelled = false;

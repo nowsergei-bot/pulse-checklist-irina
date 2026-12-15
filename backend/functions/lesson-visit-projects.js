@@ -20,6 +20,7 @@ const {
   canViewVisitDynamics,
   visitReportPdfAccess,
   visitChecklistAnalyticsActor,
+  canDownloadTeacherSummary,
 } = require('./lib/visit-checklist-analytics-access');
 const { effectiveGrants } = require('./lib/visit-checklist-department-access');
 const { maybeNotifyKhoroshilovVisitChecklist } = require('./lib/khoroshilov-activity-notify');
@@ -447,7 +448,11 @@ async function handleGetLessonVisitProject(pool, user, viaAdminKey, sessionUser,
       // Раздел «Динамика» и его лист в выгрузке: решает сервер по сессии, ключ API не открывает.
       canViewDynamics: canViewVisitDynamics(visitChecklistAnalyticsActor(user, sessionUser), viaAdminKey),
       // PDF «Отчёт по уроку» и «Сводка по педагогу»: кому и по каким кафедрам (null = все).
-      reportPdf: await reportPdfAccessFor(pool, user, viaAdminKey, sessionUser, pid, row.state_json),
+      reportPdf: {
+        ...(await reportPdfAccessFor(pool, user, viaAdminKey, sessionUser, pid, row.state_json)),
+        // «Сводка по педагогу · PDF»: только трое из списка «Динамики» (ТЗ 15.12.2026).
+        teacherSummary: canDownloadTeacherSummary(visitChecklistAnalyticsActor(user, sessionUser), viaAdminKey),
+      },
       // Собственный номер учётной записи человека: нужен, чтобы при закрытом экране его можно было назвать администратору.
       viewerId: viaAdminKey ? null : visitChecklistAnalyticsActor(user, sessionUser)?.id ?? null,
     });
@@ -840,6 +845,8 @@ async function handlePostPublicLessonVisitResponse(pool, tokenRaw, event) {
       directory: draft.directory,
       responseId: ins.rows[0].id,
     });
+    // Руководителям кафедры: уведомление в Пульсе о новом отчёте по уроку (без почты, один раз на урок).
+    void require('./lib/visit-report-delivery').notifyLessonReportLeaders(pool, row, general, draft.directory);
 
     return json(201, {
       ok: true,

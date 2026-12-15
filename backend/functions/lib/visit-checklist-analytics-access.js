@@ -177,7 +177,48 @@ function visitReportPdfAccess(sessionUser, viaAdminKey, grants = []) {
   return departments.length ? { allowed: true, departments } : closed;
 }
 
+/**
+ * «Отчёты по урокам кафедры» и кнопка «Отправить учителю» (ТЗ 15.12.2026).
+ * Все кафедры, отправка и формат отчёта для учителя: только ключи VISIT_DYNAMICS_PERSON_KEYS (как «Динамика»).
+ * Руководитель кафедры: только кафедры из действующих назначений (pulse_v3.leaders, activeLeaderGrants), отправка своей кафедре.
+ * Заместители директора, группа аналитики, право «*» и ключ API раздел не открывают и отправить не могут
+ * (полный отчёт в аналитике они видят как раньше).
+ * leaderGrants: activeLeaderGrants(config, actor.id, 'send') из visit-checklist-department-access.
+ * Ответ: { allowed, all, departments, canSend, canSetFormat, viewerKey }.
+ */
+function lessonReportsAccess(sessionUser, viaAdminKey, leaderGrants = []) {
+  const closed = { allowed: false, all: false, departments: [], canSend: false, canSetFormat: false, viewerKey: null };
+  if (viaAdminKey || !sessionUser) return closed;
+  const key = visitDynamicsViewerKey(sessionUser);
+  if (key) return { allowed: true, all: true, departments: [], canSend: true, canSetFormat: true, viewerKey: key };
+  const departments = [
+    ...new Set(
+      (Array.isArray(leaderGrants) ? leaderGrants : [])
+        .filter((g) => g && g.lesson_id == null && g.department_id)
+        .map((g) => String(g.department_id)),
+    ),
+  ];
+  return departments.length
+    ? { allowed: true, all: false, departments, canSend: true, canSetFormat: false, viewerKey: null }
+    : closed;
+}
+
+/** Может ли этот доступ работать с уроком кафедры departmentId (null = кафедра не определена). */
+function lessonReportsAllowDepartment(access, departmentId) {
+  if (!access || !access.allowed) return false;
+  if (access.all) return true;
+  return departmentId != null && access.departments.includes(String(departmentId));
+}
+
+/** «Сводка по педагогу · PDF»: только ключи VISIT_DYNAMICS_PERSON_KEYS (ТЗ 15.12.2026), как «Динамика». */
+function canDownloadTeacherSummary(sessionUser, viaAdminKey) {
+  return canViewVisitDynamics(sessionUser, viaAdminKey);
+}
+
 module.exports = {
+  lessonReportsAccess,
+  lessonReportsAllowDepartment,
+  canDownloadTeacherSummary,
   visitReportPdfAccess,
   VISIT_DYNAMICS_PERSON_KEYS,
   visitDynamicsViewerKey,

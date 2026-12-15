@@ -1237,3 +1237,75 @@
 .vcd-pdf-capture details[open] > *:not(summary) {
   display: revert;
 }
+
+/* ── «Отчёты по урокам кафедры» и отчёт для учителя (ТЗ 15.12.2026) ── */
+.vlr-section-page { display: grid; gap: 1rem; margin-top: 1rem; }
+.vlr-box { padding: 1rem 1.1rem; }
+.vlr-inbox { margin-top: 1rem; padding: 1rem 1.1rem; }
+.vlr-inbox__title { margin: 0 0 0.75rem; font-size: 1.15rem; }
+.vlr-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 0.75rem 1.25rem; margin-bottom: 0.75rem; }
+.vlr-toolbar select { margin-left: 0.35rem; }
+.vlr-scroll { overflow-x: auto; }
+.vlr-table { width: 100%; border-collapse: collapse; font-size: 0.92rem; }
+.vlr-table th { text-align: left; font-weight: 500; color: #595959; padding: 0.4rem 0.5rem; border-bottom: 1.5px solid #e3c9ce; }
+.vlr-table td { padding: 0.45rem 0.5rem; border-bottom: 1px solid #ecdde0; vertical-align: top; }
+.vlr-table .vlr-num { text-align: center; white-space: nowrap; }
+.vlr-table .vlr-name { color: #1a1a1a; }
+.vlr-table .vlr-total td { font-weight: 600; }
+.vlr-list tbody tr { cursor: pointer; }
+.vlr-list tbody tr:hover { background: #faf5f6; }
+.vlr-row--new { background: #fbf4f5; font-weight: 600; }
+.vlr-muted { color: #6b6b6b; font-size: 0.88em; font-weight: 400; }
+.vlr-status { display: inline-block; padding: 0.1rem 0.55rem; border-radius: 999px; font-size: 0.82rem; font-weight: 600; white-space: nowrap; border: 1px solid transparent; }
+.vlr-status--new { background: #7a0019; color: #fff; }
+.vlr-status--viewed { background: #f2f2f2; color: #595959; border-color: #d9d9d9; }
+.vlr-status--sent { background: #eef6e9; color: #3f7522; border-color: #79af54; }
+.vlr-status--opened { background: #e5f1eb; color: #1f5c3e; border-color: #2c7d55; }
+.vlr-status--update { background: #fdf1e6; color: #a85a14; border-color: #e98932; }
+.vlr-flag { display: inline-block; margin: 0 0.35rem; padding: 0 0.45rem; border-radius: 6px; font-size: 0.78rem; font-weight: 600; }
+.vlr-flag--new { background: #7a0019; color: #fff; }
+.vlr-flag--updated { background: #fdf1e6; color: #a85a14; }
+.vlr-flag--online { background: #eef2fb; color: #2f4f8f; }
+.vlr-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; }
+.vlr-spacer { flex: 1; }
+.vlr-hint { margin: 0.6rem 0 0; color: #6b6b6b; font-size: 0.88rem; }
+.vlr-warning { margin: 0.6rem 0 0; padding: 0.45rem 0.7rem; border-radius: 8px; background: #fbf4f5; color: #a8394b; border: 1px solid #c98c97; font-weight: 600; }
+.vlr-ok { margin: 0.6rem 0 0; color: #1f5c3e; font-weight: 600; }
+.vlr-history { margin: 0.6rem 0 0; padding-left: 1.1rem; color: #595959; font-size: 0.88rem; }
+.vlr-format__row { display: flex; flex-wrap: wrap; align-items: center; gap: 0.75rem; }
+.vlr-format p { margin: 0.5rem 0 0; }
+.vlr-segment { display: inline-flex; border: 1px solid #c98c97; border-radius: 999px; overflow: hidden; }
+.vlr-segment button { border: 0; background: #fff; padding: 0.3rem 0.9rem; cursor: pointer; color: #7a0019; font: inherit; }
+.vlr-segment button.is-active { background: #7a0019; color: #fff; }
+.vlr-tabs { display: flex; gap: 0.5rem; margin-bottom: 0.75rem; }
+.vlr-tabs button { border: 0; border-bottom: 2px solid transparent; background: none; padding: 0.35rem 0.2rem; font: inherit; font-weight: 600; color: #595959; cursor: pointer; }
+.vlr-tabs button.is-active { color: #7a0019; border-bottom-color: #7a0019; }
+.vlr-modal { position: fixed; inset: 0; background: rgba(20, 20, 20, 0.35); display: grid; place-items: center; z-index: 1000; padding: 1rem; }
+.vlr-modal__box { background: #fff; border-radius: 14px; padding: 1.2rem 1.3rem; max-width: 520px; box-shadow: 0 20px 50px rgba(0, 0, 0, 0.2); }
+.vlr-modal__box p { margin: 0 0 0.9rem; line-height: 1.45; }
+.vlr-modal__box .vlr-actions { justify-content: flex-end; }
+/* Отчёт «как PDF»: белый лист с бордовыми заголовками */
+.vlr-paper { background: #fff; border: 1px solid #e3e3e3; border-radius: 12px; padding: 1.4rem 1.6rem; color: #262626; max-width: 900px; }
+.vlr-head { display: flex; justify-content: space-between; gap: 1rem; align-items: flex-start; border-bottom: 1px solid #7a0019; padding-bottom: 0.9rem; }
+.vlr-head p { margin: 0.2rem 0; font-weight: 300; }
+.vlr-head .vlr-strong { font-weight: 500; }
+.vlr-title { margin: 0 0 0.5rem; font-size: 1.55rem; font-weight: 500; color: #7a0019; }
+.vlr-corner { border: 1px solid #bfbfbf; padding: 0.7rem 0.9rem; min-width: 190px; display: grid; gap: 0.2rem; font-size: 0.9rem; }
+.vlr-corner b { color: #7a0019; font-weight: 500; }
+.vlr-corner__big { font-size: 1.45rem; font-weight: 500; }
+.vlr-corner--level { text-align: center; }
+.vlr-level { color: #7a0019; font-size: 1.3rem; font-weight: 500; }
+.vlr-section { margin-top: 1.1rem; }
+.vlr-section__title { margin: 0 0 0.6rem; padding: 0 0 0.35rem 0.55rem; border-left: 3px solid #7a0019; border-bottom: 1px solid #d9d9d9; font-size: 1.05rem; font-weight: 500; color: #333; }
+.vlr-grade { font-weight: 500; }
+.vlr-bullets { margin: 0; padding-left: 1.2rem; font-weight: 300; }
+.vlr-bullets li::marker { color: #7a0019; }
+.vlr-note { color: #6b6b6b; font-size: 0.8rem; font-style: italic; }
+.vlr-review { margin-bottom: 0.8rem; }
+.vlr-review__head { margin: 0 0 0.25rem; font-weight: 500; }
+.vlr-accent { color: #7a0019; font-weight: 500; }
+.vlr-review__text { margin: 0 0 0.3rem 0.8rem; white-space: pre-wrap; font-weight: 300; }
+@media (max-width: 720px) {
+  .vlr-head { flex-direction: column; }
+  .vlr-paper { padding: 1rem; }
+}

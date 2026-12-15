@@ -67,6 +67,13 @@ import {
   reportBlockName,
   reportPhrasesMissing,
   mismatchByDirection,
+  teacherLessonReportData,
+  lessonLevelIndex,
+  lessonReportFingerprint,
+  lessonReportStatus,
+  reviewMentionsObserver,
+  teacherReportConfirmText,
+  observerAlias,
 } from "./reportPresentation.ts";
 // Форма до 4.1 (действовала до 08.11.2026): старые чек-листы и их баллы.
 const seed = JSON.parse(
@@ -1251,4 +1258,75 @@ test("группа В: только расхождение с наблюдате
     assert.equal(c1.repeat, "оценка наблюдателя ниже на 1 из 2 уроков");
     assert.equal(result.find((t) => t.key === "b1")!.repeat, "ниже порога 1 из 2 уроков и оценка наблюдателя ниже");
   }
+});
+
+/* ───── Отчёт по уроку для учителя (ТЗ 15.12.2026), условные данные ───── */
+const OBS_A = "Наблюдатель Первый Тестович";
+const OBS_B = "Наблюдатель Второй Тестович";
+const teacherLesson = () =>
+  pdfLessons([
+    pdfRow(OBS_A, { "6.2": 1, "12.1": 2 }), // средний
+    pdfRow(OBS_B, { "8.2": 1, "12.1": 1 }), // высокий
+  ])[0];
+/** Текст отчёта без отзывов (отзывы пишет наблюдатель, их проверяет отдельное предупреждение). */
+const withoutReviews = (r: object) => JSON.stringify({ ...r, reviews: [] });
+
+test("отчёт учителю «без баллов»: ни одного балла, максимума и процента", () => {
+  const report = teacherLessonReportData(teacherLesson(), { withScores: false });
+  assert.equal(report.format, "no_scores");
+  const json = withoutReviews(report);
+  for (const key of ["total", "max", "percent", "values", "mean", "value", "scoreLevel", "totalRow"]) {
+    assert.ok(!json.includes(`"${key}"`), key);
+  }
+  // Числа только в номерах блоков, кодах пунктов, числе наблюдателей и дате.
+  const numbers = JSON.stringify(report, (k, v) => (typeof v === "number" && !["n", "observerCount"].includes(k) ? `BAD:${k}` : v));
+  assert.ok(!numbers.includes("BAD:"), numbers);
+  assert.ok(!/\d+\s*%|из \d+/.test(json));
+  assert.ok(report.blocks.every((b) => ["сильная сторона", "норма", "зона роста", "не оценивался"].includes(b.grade)));
+});
+
+test("отчёт учителю в обоих форматах: без ФИО наблюдателей, только «Наблюдатель N»", () => {
+  for (const withScores of [false, true]) {
+    const report = teacherLessonReportData(teacherLesson(), { withScores });
+    const json = withoutReviews(report);
+    assert.ok(!json.includes("Первый") && !json.includes("Второй"), json);
+    assert.deepEqual(report.reviews.map((r) => r.name), [observerAlias(0), observerAlias(1)]);
+    if (report.format === "with_scores") assert.deepEqual(report.observers, ["Наблюдатель 1", "Наблюдатель 2"]);
+  }
+});
+
+test("уровень урока для учителя: меньший из уровня по баллам и оценок наблюдателей", () => {
+  const report = teacherLessonReportData(teacherLesson(), { withScores: false });
+  assert.equal(report.lessonLevel, "средний");
+  assert.equal(lessonLevelIndex({ scoreLevel: 4, observerLevels: [3, 4] }), 3);
+  assert.equal(lessonLevelIndex({ scoreLevel: 2, observerLevels: [4] }), 2);
+});
+
+test("предупреждение: имя наблюдателя в отзыве находится, имя учителя не считается", () => {
+  const report = teacherLessonReportData(teacherLesson(), { withScores: false });
+  // В условных выводах стоит «Выводы <ФИО наблюдателя>».
+  assert.equal(reviewMentionsObserver(report, [OBS_A, OBS_B]), true);
+  const clean = { ...report, reviews: report.reviews.map((r) => ({ ...r, text: "Хороший темп урока." })) } as typeof report;
+  assert.equal(reviewMentionsObserver(clean, [OBS_A, OBS_B]), false);
+  assert.equal(reviewMentionsObserver(report, [OBS_A], OBS_A), false);
+});
+
+test("статусы раздела: Новый, Просмотрен, Отправлен, Открыт учителем, Есть обновление", () => {
+  const fp = lessonReportFingerprint([12, 10], [{ id: 10 }, { id: 12, edit: { count: 2 } }]);
+  assert.equal(fp, "10:0,12:2");
+  const sent = { fingerprint: fp, opened_at: null } as never;
+  assert.equal(lessonReportStatus(undefined, fp), "Новый");
+  assert.equal(lessonReportStatus({ viewed_by_me: null, deliveries: [] }, fp), "Новый");
+  assert.equal(lessonReportStatus({ viewed_by_me: "2026-12-15", deliveries: [] }, fp), "Просмотрен");
+  assert.equal(lessonReportStatus({ viewed_by_me: "2026-12-15", deliveries: [sent] }, fp), "Отправлен");
+  assert.equal(
+    lessonReportStatus({ viewed_by_me: "x", deliveries: [{ fingerprint: fp, opened_at: "2026-12-16" } as never] }, fp),
+    "Открыт учителем",
+  );
+  assert.equal(lessonReportStatus({ viewed_by_me: "x", deliveries: [sent] }, "10:1,12:2"), "Есть обновление");
+});
+
+test("окно подтверждения называет формат", () => {
+  assert.match(teacherReportConfirmText("no_scores"), /без баллов и без имён наблюдателей/);
+  assert.match(teacherReportConfirmText("with_scores"), /с баллами, без имён наблюдателей/);
 });

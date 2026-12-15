@@ -131,7 +131,14 @@ import {
   reportPdfAllowedFor,
   teacherPdfData,
   VISIT_DYNAMICS_MODULES,
+  departmentReportLessons,
+  lessonReportFingerprint,
+  lessonReportIds,
+  lessonReportKey,
+  lessonReportStatus,
+  teacherReportFormatLabel,
 } from "../lib/lessonVisitChecklist/reportPresentation";
+import { getLessonReportsSection, type LessonReportsSection } from "../api/visitReportDelivery";
 import {
   VCD_PDF_HIDE_CLASS,
   downloadLessonReportPdf,
@@ -2577,6 +2584,9 @@ export default function VisitChecklistReportDashboard({
   /** PDF для администрации: сервер разрешил, а руководителю кафедры только по своей кафедре (по названию из справочника). */
   const reportPdfAllowed = (departmentName: string) =>
     reportPdfAllowedFor(reportPdf, directory, departmentName);
+  /** «Сводка по педагогу · PDF»: только трое из списка (сервер, ТЗ 15.12.2026); руководители и замы не видят. */
+  const teacherSummaryAllowed = (departmentName: string) =>
+    reportPdf?.teacherSummary === true && reportPdfAllowed(departmentName);
   const pdfLesson = selectedLesson
     ? lessons.find((l) => (l.observations || [l]).some((o) => o.id === selectedLesson.id)) ||
       (selectedLesson.self ? undefined : lessons[0])
@@ -3485,6 +3495,37 @@ export default function VisitChecklistReportDashboard({
               });
             }
         sheet("Динамика по блокам", byBlock);
+        // «Отправка отчётов» (ТЗ 15.12.2026): только трое из списка «Динамики»; журнал отправок с сервера.
+        let reportsLog: LessonReportsSection | null = null;
+        try {
+          reportsLog = await getLessonReportsSection();
+        } catch {
+          reportsLog = null;
+        }
+        if (reportsLog) {
+          const log = reportsLog;
+          sheet(
+            "Отправка отчётов",
+            departmentReportLessons(report.visits).map((lesson) => {
+              const key = lessonReportKey(lesson);
+              const stored = log.lessons[key];
+              const last = stored?.deliveries[stored.deliveries.length - 1];
+              return {
+                Дата: lesson.date,
+                Учитель: lesson.teacher,
+                Класс: lesson.className,
+                Предмет: lesson.subject,
+                Кафедра: lesson.department,
+                Статус: lessonReportStatus(stored, lessonReportFingerprint(lessonReportIds(lesson), responses)),
+                Отправил: last?.sent_by_name || "",
+                "Когда отправлен": last?.sent_at ? last.sent_at.slice(0, 16).replace("T", " ") : "",
+                Версия: last?.version ?? "",
+                Формат: last ? teacherReportFormatLabel(last.format) : "",
+                "Открыт учителем": last?.opened_at ? last.opened_at.slice(0, 16).replace("T", " ") : last ? "нет" : "",
+              };
+            }),
+          );
+        }
       }
       XLSX.writeFile(book, "Пульс_аналитика.xlsx");
     } catch (error) {
@@ -3631,7 +3672,7 @@ export default function VisitChecklistReportDashboard({
                 {pdfBusy ? "Готовим PDF…" : "Отчёт по уроку · PDF"}
               </button>
             )}
-            {!selectedLesson && pdfTeacher && reportPdfAllowed(pdfTeacher.department) && (
+            {!selectedLesson && pdfTeacher && teacherSummaryAllowed(pdfTeacher.department) && (
               <button
                 type="button"
                 className="vcr-action"
@@ -3661,7 +3702,7 @@ export default function VisitChecklistReportDashboard({
           </div>
         )}
       </header>
-      {!selectedLesson && pdfTeacher && pdfPeriodOpen && reportPdfAllowed(pdfTeacher.department) && (
+      {!selectedLesson && pdfTeacher && pdfPeriodOpen && teacherSummaryAllowed(pdfTeacher.department) && (
         <div className="vcr-filters" aria-label="Сводка по педагогу в PDF">
           <label>
             Период сводки{" "}

@@ -66,6 +66,54 @@ async function resolveProjectId(pool, raw) {
   return row ? Number(row.id) : null;
 }
 
+/**
+ * «Отчёты по урокам кафедры» и «Моя обратная связь» (ТЗ 15.12.2026) без новых маршрутов:
+ * GET  /api/visit-checklist-dashboard/teachers/__lesson_reports__  раздел руководителя;
+ * PATCH /api/visit-checklist-dashboard/teachers/__lesson_reports__ { action: viewed | send | set_format };
+ * PATCH /api/visit-checklist-dashboard/teachers/__my_lesson_reports__ { action: opened, report_id } учитель открыл отчёт;
+ * GET  /api/visit-checklist-dashboard/me  дополнительно отдаёт lesson_reports (свои отчёты) и lesson_reports_access.
+ * Доступ проверяет visit-report-delivery по серверной сессии; ключ API раздел не открывает.
+ */
+const LESSON_REPORTS_KEY = '__lesson_reports__';
+const MY_LESSON_REPORTS_KEY = '__my_lesson_reports__';
+
+function lessonReportError(err) {
+  if (err && err.httpStatus) return json(err.httpStatus, { error: err.publicError || err.message, ...(err.details || {}) });
+  const mapped = schemaErrorResponse(err);
+  if (mapped) return mapped;
+  throw err;
+}
+
+async function handleLessonReports(pool, user, viaAdminKey, sessionUser, event, key, method) {
+  const denied = requireSession(user, viaAdminKey, sessionUser);
+  if (denied) return denied;
+  if (viaAdminKey) return json(403, { error: 'Раздел открывается только по сессии пользователя.' });
+  const actor = visitChecklistAnalyticsActor(user, sessionUser);
+  const delivery = require('./lib/visit-report-delivery');
+  try {
+    if (key === MY_LESSON_REPORTS_KEY) {
+      if (method !== 'PATCH') return json(405, { error: 'Method not allowed' });
+      const body = parseBody(event) || {};
+      if (body.action !== 'opened') return json(400, { error: 'Неизвестное действие' });
+      return json(200, await delivery.openMyLessonReport(pool, actor, body.report_id));
+    }
+    if (method === 'GET') {
+      const projects = require('./lesson-visit-projects');
+      return json(200, await delivery.readLessonReportsSection(pool, actor, viaAdminKey, {
+        normalizeDraft: projects.normalizeDraft,
+        listResponseRows: projects.listResponseRows,
+      }));
+    }
+    const body = parseBody(event) || {};
+    if (body.action === 'viewed') return json(200, await delivery.markLessonReportViewed(pool, actor, viaAdminKey, body));
+    if (body.action === 'send') return json(200, await delivery.sendLessonReport(pool, actor, viaAdminKey, body));
+    if (body.action === 'set_format') return json(200, await delivery.setLessonReportFormat(pool, actor, viaAdminKey, body));
+    return json(400, { error: 'Неизвестное действие' });
+  } catch (err) {
+    return lessonReportError(err);
+  }
+}
+
 async function handleGetDashboardV3(pool, user, viaAdminKey, sessionUser, event, teacherKey) {
   const denied = requireSession(user, viaAdminKey, sessionUser);
   if (denied) return denied;
@@ -135,6 +183,9 @@ async function handleGetVisitChecklistDashboard(pool, user, viaAdminKey, session
 }
 
 async function handleGetVisitChecklistDashboardTeacher(pool, user, viaAdminKey, sessionUser, event, teacherKeyRaw) {
+  if (teacherKeyRaw === LESSON_REPORTS_KEY || teacherKeyRaw === MY_LESSON_REPORTS_KEY) {
+    return handleLessonReports(pool, user, viaAdminKey, sessionUser, event, teacherKeyRaw, 'GET');
+  }
   if (parseQuery(event).version === 'pulse-v3') return handleGetDashboardV3(pool, user, viaAdminKey, sessionUser, event, teacherKeyRaw);
   const denied = requireAnalyst(user, viaAdminKey, sessionUser);
   if (denied) return denied;
@@ -153,6 +204,9 @@ async function handleGetVisitChecklistDashboardTeacher(pool, user, viaAdminKey, 
 }
 
 async function handlePatchVisitChecklistDashboardTeacher(pool, user, viaAdminKey, sessionUser, event, teacherKeyRaw) {
+  if (teacherKeyRaw === LESSON_REPORTS_KEY || teacherKeyRaw === MY_LESSON_REPORTS_KEY) {
+    return handleLessonReports(pool, user, viaAdminKey, sessionUser, event, teacherKeyRaw, 'PATCH');
+  }
   if (parseQuery(event).version === 'pulse-v3' && teacherKeyRaw === '__department_assignments__') {
     const denied = requireSession(user, viaAdminKey, sessionUser); if (denied) return denied;
     try {const pid = await resolveProjectId(pool, parseQuery(event).project); if (!pid) return json(404, {error:'Нет проекта'});
@@ -198,7 +252,19 @@ async function handleGetVisitChecklistDashboardMe(pool, user, viaAdminKey, sessi
   try {
     const actor = visitChecklistAnalyticsActor(user, sessionUser);
     const cards = await readMyPublishedCards(pool, actor);
-    return json(200, { cards });
+    // Отчёты по урокам, отправленные этому учителю, и доступ к разделу руководителя (для меню).
+    const delivery = require('./lib/visit-report-delivery');
+    let lessonReports = [];
+    let lessonReportsAccess = { allowed: false, all: false };
+    if (!viaAdminKey) {
+      try {
+        lessonReports = await delivery.readMyLessonReports(pool, actor);
+      } catch (err) {
+        console.warn('my lesson reports unavailable', (err && err.code) || (err instanceof Error ? err.message : err));
+      }
+      lessonReportsAccess = await delivery.lessonReportsMenuAccess(pool, actor, viaAdminKey);
+    }
+    return json(200, { cards, lesson_reports: lessonReports, lesson_reports_access: lessonReportsAccess });
   } catch (err) {
     const mapped = schemaErrorResponse(err);
     if (mapped) return mapped;

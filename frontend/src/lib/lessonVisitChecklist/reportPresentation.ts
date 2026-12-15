@@ -2566,6 +2566,197 @@ export function teacherPdfData(
   };
 }
 
+/* ───────────── Отчёт по уроку для учителя и «Отчёты по урокам кафедры» (ТЗ 15.12.2026) ───────────── */
+
+/** Формат отчёта для учителя: переключатель у троих из списка, по умолчанию «без баллов». */
+export type TeacherReportFormat = "no_scores" | "with_scores";
+export const TEACHER_REPORT_FORMATS: { id: TeacherReportFormat; label: string }[] = [
+  { id: "no_scores", label: "без баллов" },
+  { id: "with_scores", label: "с баллами" },
+];
+export const DEFAULT_TEACHER_REPORT_FORMAT: TeacherReportFormat = "no_scores";
+export const teacherReportFormatLabel = (f: TeacherReportFormat) =>
+  TEACHER_REPORT_FORMATS.find((x) => x.id === f)?.label || "без баллов";
+
+/** «Наблюдатель 1», «Наблюдатель 2»: по порядку отправки чек-листов. */
+export const observerAlias = (index: number) => `Наблюдатель ${index + 1}`;
+const capitalized = (s: string) => (s ? s[0].toLocaleUpperCase("ru") + s.slice(1) : s);
+
+export type TeacherReportBlockGrade = "сильная сторона" | "норма" | "зона роста" | "не оценивался";
+type TeacherReportHead = {
+  teacher: string;
+  department: string;
+  date: string;
+  className: string;
+  subject: string;
+  online: boolean;
+  observerCount: number;
+  /** Уровень урока словами: меньший из уровня по баллам и оценок наблюдателей. */
+  lessonLevel: string;
+};
+/** Формат «без баллов»: уровни и оценки только словами, ни одного балла, максимума и процента. */
+export type TeacherLessonReportNoScores = TeacherReportHead & {
+  format: "no_scores";
+  blocks: { n: number; title: string; grade: TeacherReportBlockGrade }[];
+  strengths: { code: string; title: string }[];
+  growth: { code: string; title: string; answers: { name: string; answer: string }[] }[];
+  reviews: { name: string; level: string; text: string }[];
+};
+/** Формат «с баллами»: полный отчёт v4, ФИО наблюдателей заменены на «Наблюдатель N». */
+export type TeacherLessonReportWithScores = TeacherReportHead & Omit<LessonPdfData, keyof TeacherReportHead> & { format: "with_scores" };
+export type TeacherLessonReport = TeacherLessonReportNoScores | TeacherLessonReportWithScores;
+
+/** Уровень урока: меньший из уровня по баллам (с ограничителем) и самой низкой оценки наблюдателя; -1 без оценок. */
+export function lessonLevelIndex(data: Pick<LessonPdfData, "scoreLevel" | "observerLevels">): number {
+  const levels = [data.scoreLevel, ...data.observerLevels].filter((i) => i >= 0);
+  return levels.length ? Math.min(...levels) : -1;
+}
+
+/** Урок с наблюдениями по порядку отправки (номер чек-листа растёт с отправкой). */
+function inSendOrder(lesson: ReportVisit): ReportVisit {
+  const observations = [...(lesson.observations?.length ? lesson.observations : [lesson])].sort((a, b) => a.id - b.id);
+  return { ...lesson, observations };
+}
+
+/**
+ * Данные отчёта для учителя из одного источника (lessonPdfData) с явным белым списком полей.
+ * withScores=false: без баллов, максимумов, процентов; withScores=true: полный отчёт v4.
+ * В обоих форматах вместо ФИО наблюдателей «Наблюдатель 1», «Наблюдатель 2»; комментария руководителя нет.
+ */
+export function teacherLessonReportData(lesson: ReportVisit, opts: { withScores: boolean }): TeacherLessonReport {
+  const data = lessonPdfData(inSendOrder(lesson));
+  const head: TeacherReportHead = {
+    teacher: shortName(data.teacher),
+    department: data.department,
+    date: data.date,
+    className: data.className,
+    subject: data.subject,
+    online: data.online,
+    observerCount: data.observers.length,
+    lessonLevel: levelLower(lessonLevelIndex(data)),
+  };
+  if (opts.withScores) {
+    return {
+      ...head,
+      format: "with_scores",
+      observers: data.observers.map((_, i) => observerAlias(i)),
+      total: data.total,
+      max: data.max,
+      percent: data.percent,
+      preliminary: data.preliminary,
+      scoreLevel: data.scoreLevel,
+      observerLevels: data.observerLevels,
+      observerLowest: data.observerLowest,
+      limit: data.limit,
+      blocks: data.blocks.map((b) => ({ n: b.n, title: b.title, values: b.values, mean: b.mean, max: b.max, percent: b.percent })),
+      totalRow: { values: data.totalRow.values, mean: data.totalRow.mean, max: data.totalRow.max, percent: data.totalRow.percent },
+      strengths: data.strengths.map((s) => ({ code: s.code, title: s.title })),
+      weak: data.weak.map((w) => ({
+        code: w.code,
+        title: w.title,
+        answers: w.answers.map((a, i) => ({ name: observerAlias(i), answer: a.answer })),
+        value: w.value,
+        max: w.max,
+        percent: w.percent,
+      })),
+      reviews: data.reviews.map((r, i) => ({
+        name: observerAlias(i),
+        scoreLevel: r.scoreLevel,
+        observerLevel: r.observerLevel,
+        text: r.text,
+        practice: r.practice,
+      })),
+    };
+  }
+  return {
+    ...head,
+    format: "no_scores",
+    blocks: data.blocks.map((b) => ({
+      n: b.n,
+      title: b.title,
+      grade: (reportBlockGrade(b.max ? b.percent : null) || "не оценивался") as TeacherReportBlockGrade,
+    })),
+    strengths: data.strengths.map((s) => ({ code: s.code, title: capitalized(s.title) })),
+    growth: data.weak.map((w) => ({
+      code: w.code,
+      title: capitalized(w.title),
+      answers: w.answers.map((a, i) => ({ name: observerAlias(i), answer: a.answer })),
+    })),
+    reviews: data.reviews.map((r, i) => ({ name: observerAlias(i), level: levelLower(r.observerLevel), text: r.text })),
+  };
+}
+
+/** Формы имени для поиска в тексте: фамилия (от 4 букв) и «Фамилия И.О.». */
+function nameForms(full: string): string[] {
+  const words = full.trim().split(/\s+/).filter(Boolean);
+  if (!words.length || words[0].length < 4) return [];
+  return [words[0], shortName(full)];
+}
+const textKey = (s: string) => ` ${s.toLocaleLowerCase("ru").replace(/ё/g, "е").replace(/[^\p{L}\p{N}.]+/gu, " ")} `;
+/**
+ * Упомянуто ли в отзывах отчёта для учителя имя наблюдателя этого урока (ФИО учителя не считается).
+ * Текст не вырезается: руководитель видит предупреждение «В отзыве упомянуто имя наблюдателя».
+ */
+export function reviewMentionsObserver(report: TeacherLessonReport, observerNames: string[], teacherName = ""): boolean {
+  const teacher = reportPersonKey(teacherName);
+  const texts = report.reviews.map((r) => textKey(`${r.text} ${"practice" in r ? r.practice : ""}`));
+  return observerNames
+    .filter((n) => n && reportPersonKey(n) !== teacher)
+    .flatMap(nameForms)
+    .some((form) => {
+      const f = textKey(form).trim();
+      return f.length >= 4 && texts.some((t) => t.includes(` ${f}`));
+    });
+}
+
+/** Отпечаток данных урока: номера чек-листов и число их правок (так же считает сервер). */
+export function lessonReportFingerprint(
+  ids: number[],
+  rows: { id: number; edit?: { count: number } | null }[],
+): string {
+  const edits = new Map(rows.map((r) => [r.id, Number(r.edit?.count) || 0]));
+  return [...ids].sort((a, b) => a - b).map((id) => `${id}:${edits.get(id) || 0}`).join(",");
+}
+
+/** Урок раздела «Отчёты по урокам кафедры»: ключ урока и номера его чек-листов. */
+export const lessonReportKey = (lesson: ReportVisit) => lesson.pairKey || `response:${lesson.id}`;
+export const lessonReportIds = (lesson: ReportVisit) =>
+  (lesson.observations?.length ? lesson.observations : [lesson]).map((v) => v.id).sort((a, b) => a - b);
+
+/** Уроки раздела: только с полным итогом; урок = учитель + дата + предмет + класс, несколько наблюдателей = одна строка. */
+export function departmentReportLessons(visits: ReportVisit[]): ReportVisit[] {
+  return lessonObservations(visits.filter((v) => !v.self))
+    .filter((l) => l.score.total != null)
+    .sort((a, b) => b.date.localeCompare(a.date) || a.teacher.localeCompare(b.teacher, "ru"));
+}
+
+export type LessonReportDelivery = {
+  id: string;
+  version: number;
+  format: TeacherReportFormat;
+  fingerprint: string;
+  sent_at: string;
+  sent_by_name: string;
+  opened_at: string | null;
+};
+export type LessonReportStatus = "Новый" | "Просмотрен" | "Отправлен" | "Открыт учителем" | "Есть обновление";
+/** Статус урока для руководителя: по его просмотру, последней отправке и текущим чек-листам. */
+export function lessonReportStatus(
+  stored: { viewed_by_me: string | null; deliveries: LessonReportDelivery[] } | undefined,
+  fingerprint: string,
+): LessonReportStatus {
+  const last = stored?.deliveries[stored.deliveries.length - 1];
+  if (!last) return stored?.viewed_by_me ? "Просмотрен" : "Новый";
+  if (last.fingerprint !== fingerprint) return "Есть обновление";
+  return last.opened_at ? "Открыт учителем" : "Отправлен";
+}
+/** Текст окна подтверждения отправки по текущему формату. */
+export function teacherReportConfirmText(format: TeacherReportFormat): string {
+  return format === "with_scores"
+    ? "Учитель получит отчёт с баллами, без имён наблюдателей. Отправить?"
+    : "Учитель получит отчёт без баллов и без имён наблюдателей: уровень урока, оценки блоков, сильные стороны, над чем работать, отзывы наблюдателей. Отправить?";
+}
+
 /* ───────────── Вкладка «Онлайн-уроки» (ТЗ 12.12.2026) ───────────── */
 
 /** Разделы вкладки «Онлайн-уроки» (переключатель под фильтрами). */

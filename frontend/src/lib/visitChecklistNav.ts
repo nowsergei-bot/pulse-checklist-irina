@@ -40,6 +40,50 @@ export const ONLINE_CHECKLIST_PATH = `${VISIT_CHECKLIST_FORM_PATH}?${VISIT_FORMA
 export const ONLINE_CHECKLIST_NAV_TITLE = 'Чек-лист онлайн-урока';
 export const ONSITE_CHECKLIST_NAV_TITLE = 'Чек-лист очного урока';
 
+/**
+ * «Отчёты по урокам кафедры» (ТЗ 15.12.2026): своих адресов у кабинета нет, раздел открывается
+ * на странице «Моя обратная связь» с ?section=department. Пункт меню видят те, кому сервер открыл раздел
+ * (руководители кафедр и трое из списка); меню строится без запросов, поэтому доступ и число новых
+ * уроков запоминаются в sessionStorage, когда страницы чек-листа получают ответ сервера.
+ */
+export const LESSON_REPORTS_SECTION_QUERY = 'department';
+export const LESSON_REPORTS_SECTION_PATH = `${VISIT_CHECKLIST_ME_PATH}?section=${LESSON_REPORTS_SECTION_QUERY}`;
+export const LESSON_REPORTS_NAV_TITLE = 'Отчёты по урокам кафедры';
+const LESSON_REPORTS_MENU_KEY = 'pulse.lessonReportsMenu';
+
+export type LessonReportsMenu = { allowed: boolean; newCount: number };
+export function readLessonReportsMenu(): LessonReportsMenu {
+  try {
+    const raw = typeof sessionStorage !== 'undefined' ? sessionStorage.getItem(LESSON_REPORTS_MENU_KEY) : null;
+    const parsed = raw ? (JSON.parse(raw) as Partial<LessonReportsMenu>) : null;
+    return { allowed: parsed?.allowed === true, newCount: Math.max(0, Number(parsed?.newCount) || 0) };
+  } catch {
+    return { allowed: false, newCount: 0 };
+  }
+}
+/** Запоминает доступ к разделу; newCount не передан: прежнее число новых сохраняется. */
+export function cacheLessonReportsMenu(next: { allowed: boolean; newCount?: number }): void {
+  try {
+    if (typeof sessionStorage === 'undefined') return;
+    if (!next.allowed) {
+      sessionStorage.removeItem(LESSON_REPORTS_MENU_KEY);
+      return;
+    }
+    const newCount = next.newCount ?? readLessonReportsMenu().newCount;
+    sessionStorage.setItem(LESSON_REPORTS_MENU_KEY, JSON.stringify({ allowed: true, newCount }));
+  } catch {
+    /* sessionStorage недоступен: пункт появится после открытия раздела по ссылке */
+  }
+}
+/** «Отчёты по урокам кафедры (3)»: в скобках число новых уроков. */
+export function lessonReportsNavTitle(newCount: number): string {
+  return newCount > 0 ? `${LESSON_REPORTS_NAV_TITLE} (${newCount})` : LESSON_REPORTS_NAV_TITLE;
+}
+export function isLessonReportsLocation(pathname: string, search?: string | null): boolean {
+  if (normalizeCabinetPath(pathname) !== VISIT_CHECKLIST_ME_PATH) return false;
+  return new URLSearchParams(currentSearch(search)).get('section') === LESSON_REPORTS_SECTION_QUERY;
+}
+
 function currentSearch(search?: string | null): string {
   if (typeof search === 'string') return search;
   try {
@@ -71,6 +115,8 @@ export type VisitChecklistNavItem = {
   title: string;
 };
 
+const lessonReportsMenu = () => readLessonReportsMenu();
+
 export function visitChecklistNavItems(opts?: {
   analyticsPath?: string | null;
   analyticsTitle?: string | null;
@@ -84,6 +130,9 @@ export function visitChecklistNavItems(opts?: {
     ...(phenomenonMenuVisible() ? [{ to: PHENOMENON_CHECKLIST_PATH, title: PHENOMENON_CHECKLIST_NAV_TITLE }] : []),
     ...(TUTOR_MENU_VISIBLE ? [{ to: TUTOR_CHECKLIST_PATH, title: TUTOR_CHECKLIST_NAV_TITLE }] : []),
     { to: VISIT_CHECKLIST_ME_PATH, title: 'Моя обратная связь' },
+    ...(lessonReportsMenu().allowed
+      ? [{ to: LESSON_REPORTS_SECTION_PATH, title: lessonReportsNavTitle(lessonReportsMenu().newCount) }]
+      : []),
     { to: LESSON_VISIT_SCHEDULE_PATH, title: 'График посещения' },
   ];
   const directorPath =
@@ -125,6 +174,8 @@ export function isVisitChecklistNavItemCurrent(pathname: string, to: string, sea
   if (to === PHENOMENON_CHECKLIST_PATH) return isPhenomenonChecklistLocation(pathname, search);
   if (to === TUTOR_CHECKLIST_PATH) return isTutorChecklistLocation(pathname, search);
   if (to === ONLINE_CHECKLIST_PATH) return isOnlineChecklistLocation(pathname, search);
+  if (to === LESSON_REPORTS_SECTION_PATH) return isLessonReportsLocation(pathname, search);
+  if (to === VISIT_CHECKLIST_ME_PATH && isLessonReportsLocation(pathname, search)) return false;
   if (to === VISIT_CHECKLIST_HUB_PATH || to === VISIT_CHECKLIST_FORM_PATH) {
     if (
       isPhenomenonChecklistLocation(pathname, search) ||

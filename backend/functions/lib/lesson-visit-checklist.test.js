@@ -503,9 +503,9 @@ test('frontend and backend seed copies are identical', () => {
   assert.equal(a, b);
 });
 
-test('sending a visit report to a teacher is rejected while sending is switched off', async () => {
+test('old v3 sending stays closed: raw answers, scores and names never go to a teacher', async () => {
   const delivery = require('./visit-report-delivery');
-  assert.equal(delivery.TEACHER_FEEDBACK_SENDING_ENABLED, false);
+  assert.equal(typeof delivery.TEACHER_FEEDBACK_SENDING_ENABLED, 'boolean');
   let touched = false;
   const service = delivery.createDeliveryService({
     repository: new Proxy({}, { get: () => { touched = true; return async () => null; } }),
@@ -515,11 +515,310 @@ test('sending a visit report to a teacher is rejected while sending is switched 
   });
   await assert.rejects(service.send({}, { id: 1 }, 'snap', 'key'), (error) => {
     assert.equal(error.httpStatus, 403);
-    assert.equal(error.publicError, 'Отправка обратной связи учителям временно недоступна');
+    assert.equal(error.publicError, delivery.LEGACY_SENDING_CLOSED_MESSAGE);
     return true;
   });
   assert.equal(touched, false);
 });
+
+// --- «Отчёты по урокам кафедры» и отправка учителю (ТЗ 15.12.2026), условные данные ---------------
+{
+const delivery = require('./visit-report-delivery');
+const snapshotLib = require('./visit-checklist-cloud-snapshot');
+const { VISIT_CHECKLIST_ANALYTICS_PEOPLE, lessonReportsAccess, canDownloadTeacherSummary } = require('./visit-checklist-analytics-access');
+const seed = loadSeedDirectory();
+// Два учителя разных кафедр и наблюдатели из справочника (ФИО в тест не пишутся, берутся из seed).
+const teacherA = seed.teachers.find((t) => t.departmentId && !(t.departmentHistory || []).length);
+const teacherB = seed.teachers.find((t) => t.departmentId && t.departmentId !== teacherA.departmentId && !(t.departmentHistory || []).length);
+const observers = seed.teachers.filter((t) => t !== teacherA && t !== teacherB).slice(0, 3);
+const person = (key) => {
+  const p = VISIT_CHECKLIST_ANALYTICS_PEOPLE.find((x) => x.key === key);
+  return { id: 900 + VISIT_CHECKLIST_ANALYTICS_PEOPLE.indexOf(p), email: p.emails[0], display_name: 'Сотрудник', permissions: [] };
+};
+const leaderA = { id: 501, email: 'leader-a@example.test', display_name: 'Руководитель А', permissions: [] };
+const leaderB = { id: 502, email: 'leader-b@example.test', display_name: 'Руководитель Б', permissions: [] };
+const deputy = { id: 503, email: 'deputy@example.test', display_name: 'Заместитель', permissions: ['*', 'pulse.analytics.all'] };
+const teacherUserA = { id: 601, email: 'teacher-a@example.test', display_name: teacherA.name, permissions: [] };
+const teacherUserB = { id: 602, email: 'teacher-b@example.test', display_name: teacherB.name, permissions: [] };
+
+function world({ linkTeacherA = true } = {}) {
+  const today = '2026-09-01';
+  const project = {
+    id: 7, title: 'Чек-лист', user_id: null, form_token: 'main',
+    state_json: { draft: { checklist: null }, pulse_v3: { leaders: [
+      { user_id: '501', department_id: teacherA.departmentId, valid_from: today, valid_until: null },
+      { user_id: '502', department_id: teacherB.departmentId, valid_from: today, valid_until: null },
+    ] } },
+  };
+  const general = (teacher, observer, extra = {}) => ({ teacher_id: teacher.id, visit_date: '2026-12-02', class_name: '7А', subject: 'Предмет', visitor_name: observer.name, visit_format: 'очно', ...extra });
+  const responses = [
+    { id: 11, answers_json: { general: general(teacherA, observers[0]), answers: {} }, created_at: '2026-12-02T08:00:00Z' },
+    { id: 12, answers_json: { general: general(teacherA, observers[1]), answers: {} }, created_at: '2026-12-02T09:00:00Z' },
+    { id: 21, answers_json: { general: general(teacherB, observers[2]), answers: {} }, created_at: '2026-12-02T10:00:00Z' },
+    { id: 13, answers_json: { general: general(teacherA, observers[0], { visit_format: 'Самоанализ' }), answers: {} }, created_at: '2026-12-02T11:00:00Z' },
+  ];
+  const users = [leaderA, leaderB, deputy, teacherUserB, ...(linkTeacherA ? [teacherUserA] : [])];
+  const cards = new Map();
+  const notices = [];
+  const pool = {
+    async query(sql, params = []) {
+      const q = sql.replace(/\s+/g, ' ');
+      if (/^(BEGIN|COMMIT|ROLLBACK)/.test(q)) return { rows: [] };
+      if (/FROM lesson_visit_responses WHERE project_id = \$1 AND id = ANY/.test(q)) return { rows: responses.filter((r) => params[1].includes(r.id)) };
+      if (/FROM lesson_visit_responses WHERE project_id = \$1/.test(q)) return { rows: responses };
+      if (/FROM users WHERE id = ANY/.test(q)) return { rows: users.filter((u) => params[0].includes(u.id)) };
+      if (/FROM users/.test(q)) return { rows: users };
+      if (/FROM job_description_staff/.test(q)) return { rows: [] };
+      if (/INSERT INTO lesson_visit_teacher_cards/.test(q)) {
+        if (!cards.has(params[1])) cards.set(params[1], { teacher_key: params[1], published_payload: JSON.parse(params[3]), published_at: null, staff_email: null });
+        return { rows: [] };
+      }
+      if (/FROM lesson_visit_teacher_cards WHERE project_id = \$1 AND teacher_key = \$2/.test(q)) return { rows: [cards.get(params[1])].filter(Boolean).map((c) => structuredClone(c)) };
+      if (/UPDATE lesson_visit_teacher_cards/.test(q)) {
+        const c = cards.get(params[1]);
+        c.published_payload = JSON.parse(params[2]);
+        c.published_at = c.published_at || params[3];
+        c.staff_email = params[4] || c.staff_email;
+        return { rows: [] };
+      }
+      if (/FROM lesson_visit_teacher_cards WHERE project_id = \$1 AND teacher_key LIKE/.test(q)) {
+        return { rows: [...cards.values()].filter((c) => !/published_at IS NOT NULL/.test(q) || c.published_at).map((c) => structuredClone(c)) };
+      }
+      if (/SELECT state_json FROM lesson_visit_projects/.test(q)) return { rows: [{ state_json: structuredClone(project.state_json) }] };
+      if (/UPDATE lesson_visit_projects SET state_json = jsonb_set/.test(q)) {
+        project.state_json.teacherReport = JSON.parse(params[1]);
+        return { rows: [] };
+      }
+      if (/SELECT 1 FROM jd_notifications/.test(q)) return { rows: notices.filter((n) => n.email === params[0] && n.payload.lessonReportRef === params[1]) };
+      if (/INSERT INTO jd_notifications/.test(q)) {
+        notices.push({ title: params[1], body: params[2], payload: JSON.parse(params[3]), email: params[4] });
+        return { rows: [] };
+      }
+      throw new Error(`unexpected query: ${q.slice(0, 90)}`);
+    },
+  };
+  return { project, responses, pool, cards, notices };
+}
+
+async function withWorld(opts, fn) {
+  const w = world(opts);
+  const before = snapshotLib.resolveDefaultSharedProject;
+  const sending = delivery.lessonReportSending.enabled;
+  snapshotLib.resolveDefaultSharedProject = async () => w.project;
+  delivery.lessonReportSending.enabled = true;
+  try {
+    return await fn(w);
+  } finally {
+    snapshotLib.resolveDefaultSharedProject = before;
+    delivery.lessonReportSending.enabled = sending;
+  }
+}
+
+const deps = () => {
+  const projects = require('../lesson-visit-projects');
+  return { normalizeDraft: projects.normalizeDraft, listResponseRows: projects.listResponseRows };
+};
+const LESSON_A = 'lesson-a';
+const IDS_A = [11, 12];
+
+/** Снимок «без баллов», каким его строит интерфейс (teacherLessonReportData). */
+function noScores(extra = {}) {
+  return {
+    format: 'no_scores', teacher: 'Учитель А', department: 'Кафедра', date: '2026-12-02', className: '7А', subject: 'Предмет',
+    online: false, observerCount: 2, lessonLevel: 'средний',
+    blocks: [{ n: 1, title: '1. Организационный блок', grade: 'сильная сторона', value: 3, max: 3, percent: 100 }],
+    strengths: [{ code: '1.1', title: 'Готовность к уроку' }],
+    growth: [{ code: '3.5', title: 'Межпредметные связи', value: 0, max: 3, answers: [{ name: 'Наблюдатель 1', answer: 'отсутствует' }, { name: 'Наблюдатель 2', answer: 'отсутствует' }] }],
+    reviews: [{ name: 'Наблюдатель 1', level: 'высокий', text: 'Хороший урок.', scoreLevel: 3 }],
+    manager_comment: 'не должно уйти учителю',
+    observers: ['Ф И О'],
+    ...extra,
+  };
+}
+
+const viewed = (w, actor, key = LESSON_A, ids = IDS_A) => delivery.markLessonReportViewed(w.pool, actor, false, { lesson_key: key, response_ids: ids });
+const send = (w, actor, extra = {}) => delivery.sendLessonReport(w.pool, actor, false, {
+  lesson_key: LESSON_A, response_ids: IDS_A, fingerprint: '11:0,12:0', format: 'no_scores', snapshot: noScores(), request_key: `k-${Math.random()}`, ...extra,
+});
+
+test('lesson reports: department head sees only own department; teacher, deputy and API key do not open the section', async () => {
+  await withWorld({}, async (w) => {
+    const own = await delivery.readLessonReportsSection(w.pool, leaderA, false, deps());
+    assert.deepEqual(own.responses.map((r) => r.id).sort(), [11, 12]);
+    assert.equal(own.access.all, false);
+    assert.equal(own.formatLog, undefined);
+    const all = await delivery.readLessonReportsSection(w.pool, person('khoroshilov'), false, deps());
+    assert.deepEqual(all.responses.map((r) => r.id).sort(), [11, 12, 21]);
+    for (const actor of [teacherUserA, deputy]) {
+      await assert.rejects(delivery.readLessonReportsSection(w.pool, actor, false, deps()), (e) => e.httpStatus === 403);
+    }
+    await assert.rejects(delivery.readLessonReportsSection(w.pool, person('kostyukovich'), true, deps()), (e) => e.httpStatus === 403);
+  });
+});
+
+test('lesson reports: two observers of one lesson are one lesson; self-analysis and other lessons cannot join it', async () => {
+  await withWorld({}, async (w) => {
+    await viewed(w, leaderA);
+    assert.equal(w.cards.size, 1);
+    await assert.rejects(viewed(w, leaderA, LESSON_A, [11, 21]), (e) => e.httpStatus === 400);
+    await assert.rejects(viewed(w, leaderA, LESSON_A, [11, 13]), (e) => e.httpStatus === 400);
+  });
+});
+
+test('lesson reports: «Отправить учителю» works only after the report was opened', async () => {
+  await withWorld({}, async (w) => {
+    await assert.rejects(send(w, leaderA), (e) => e.httpStatus === 409 && e.publicError === 'Сначала просмотрите отчёт');
+    await viewed(w, leaderA);
+    const sent = await send(w, leaderA);
+    assert.equal(sent.version, 1);
+  });
+});
+
+test('lesson reports: own department head and the three keys send; deputy and other department head are refused', async () => {
+  await withWorld({}, async (w) => {
+    for (const actor of [leaderB, deputy]) {
+      await assert.rejects(viewed(w, actor), (e) => e.httpStatus === 403);
+      await assert.rejects(send(w, actor), (e) => e.httpStatus === 403);
+    }
+    for (const key of ['kostyukovich', 'khoroshilov', 'novozhilov']) {
+      assert.equal(lessonReportsAccess(person(key), false).canSend, true);
+    }
+    assert.equal(lessonReportsAccess(deputy, false).allowed, false);
+    await viewed(w, person('novozhilov'));
+    assert.equal((await send(w, person('novozhilov'))).version, 1);
+  });
+});
+
+test('lesson reports: teacher snapshot keeps only allowed fields, no scores, no observer names, no manager comment', async () => {
+  await withWorld({}, async (w) => {
+    await viewed(w, leaderA);
+    await send(w, leaderA);
+    const stored = [...w.cards.values()][0].published_payload.deliveries[0].snapshot;
+    const numbers = [];
+    const walk = (v, path) => {
+      if (typeof v === 'number') numbers.push(path);
+      else if (Array.isArray(v)) v.forEach((x, i) => walk(x, `${path}.${i}`));
+      else if (v && typeof v === 'object') for (const [k, x] of Object.entries(v)) walk(x, `${path}.${k}`);
+    };
+    walk(stored, '');
+    assert.deepEqual(numbers.map((p) => p.replace(/\d+/g, 'N')), ['.observerCount', '.blocks.N.n']);
+    assert.equal('manager_comment' in stored, false);
+    assert.equal('observers' in stored, false);
+    const text = JSON.stringify(stored);
+    for (const o of observers.slice(0, 2)) assert.equal(text.includes(o.name), false);
+    // Имя наблюдателя в структурированных полях отклоняется, в тексте отзыва допускается (руководитель видит предупреждение).
+    const surname = observers[0].name.split(' ').slice(0, 2).join(' ');
+    assert.throws(
+      () => delivery.sanitizeTeacherLessonReport(noScores({ growth: [{ code: '3.5', title: 'Пункт', answers: [{ name: surname, answer: 'да' }] }] }), { format: 'no_scores', observerNames: [observers[0].name] }),
+      (e) => e.httpStatus === 400,
+    );
+    assert.throws(
+      () => delivery.sanitizeTeacherLessonReport(noScores({ strengths: [{ code: '1.1', title: `отметил ${surname}` }] }), { format: 'no_scores', observerNames: [observers[0].name] }),
+      (e) => e.publicError === 'В отчёте для учителя найдено имя наблюдателя',
+    );
+    const withText = delivery.sanitizeTeacherLessonReport(noScores({ reviews: [{ name: 'Наблюдатель 1', level: 'средний', text: `${surname} отметил` }] }), { format: 'no_scores', observerNames: [observers[0].name] });
+    assert.equal(withText.reviews[0].text.startsWith(surname), true);
+  });
+});
+
+test('lesson reports: repeated click does not send twice; edited checklist gives «Есть обновление» and version 2', async () => {
+  await withWorld({}, async (w) => {
+    await viewed(w, leaderA);
+    const first = await send(w, leaderA, { request_key: 'same' });
+    const again = await send(w, leaderA, { request_key: 'same' });
+    const unchanged = await send(w, leaderA);
+    assert.equal(again.id, first.id);
+    assert.equal(unchanged.id, first.id);
+    assert.equal([...w.cards.values()][0].published_payload.deliveries.length, 1);
+    w.responses[0].answers_json.edit = { count: 1, edited_at: '2026-12-03T10:00:00Z' };
+    await assert.rejects(send(w, leaderA), (e) => e.httpStatus === 409);
+    const section = await delivery.readLessonReportsSection(w.pool, leaderA, false, deps());
+    assert.notEqual(section.lessons[LESSON_A].deliveries[0].fingerprint, '11:1,12:0');
+    const update = await send(w, leaderA, { fingerprint: '11:1,12:0' });
+    assert.equal(update.version, 2);
+  });
+});
+
+test('lesson reports: teacher sees only own reports; another report does not open; first opening is recorded', async () => {
+  await withWorld({}, async (w) => {
+    await viewed(w, leaderA);
+    const sent = await send(w, leaderA);
+    assert.equal(w.notices.some((n) => n.email === teacherUserA.email && /\/cabinet\/feedback\/me/.test(n.payload.href)), true);
+    const mine = await delivery.readMyLessonReports(w.pool, teacherUserA);
+    assert.equal(mine.length, 1);
+    assert.equal(mine[0].opened_at, null);
+    assert.deepEqual(await delivery.readMyLessonReports(w.pool, teacherUserB), []);
+    await assert.rejects(delivery.openMyLessonReport(w.pool, teacherUserB, sent.id), (e) => e.httpStatus === 404);
+    const opened = await delivery.openMyLessonReport(w.pool, teacherUserA, sent.id);
+    const second = await delivery.openMyLessonReport(w.pool, teacherUserA, sent.id);
+    assert.equal(second.opened_at, opened.opened_at);
+    const section = await delivery.readLessonReportsSection(w.pool, leaderA, false, deps());
+    assert.equal(section.lessons[LESSON_A].deliveries[0].opened_at, opened.opened_at);
+  });
+});
+
+test('lesson reports: «Сводка по педагогу · PDF» only for the three keys', () => {
+  for (const p of VISIT_CHECKLIST_ANALYTICS_PEOPLE) {
+    assert.equal(canDownloadTeacherSummary(person(p.key), false), ['kostyukovich', 'khoroshilov', 'novozhilov'].includes(p.key), p.key);
+  }
+  assert.equal(canDownloadTeacherSummary(deputy, false), false);
+  assert.equal(canDownloadTeacherSummary(leaderA, false), false);
+  assert.equal(canDownloadTeacherSummary(person('kostyukovich'), true), false);
+});
+
+test('lesson reports: teacher without an account cannot receive a report, the section still works', async () => {
+  await withWorld({ linkTeacherA: false }, async (w) => {
+    const section = await delivery.readLessonReportsSection(w.pool, leaderA, false, deps());
+    assert.equal(section.linkedTeachers[teacherA.id], false);
+    await viewed(w, leaderA);
+    await assert.rejects(send(w, leaderA), (e) => e.httpStatus === 409 && e.publicError === 'Учитель не связан с учётной записью');
+  });
+});
+
+test('lesson reports: format switch only for the three keys, applies to new sendings, old ones keep their format', async () => {
+  await withWorld({}, async (w) => {
+    await assert.rejects(delivery.setLessonReportFormat(w.pool, leaderA, false, { format: 'with_scores' }), (e) => e.httpStatus === 403);
+    await assert.rejects(delivery.setLessonReportFormat(w.pool, deputy, false, { format: 'with_scores' }), (e) => e.httpStatus === 403);
+    await viewed(w, leaderA);
+    await send(w, leaderA);
+    const changed = await delivery.setLessonReportFormat(w.pool, person('khoroshilov'), false, { format: 'with_scores' });
+    assert.equal(changed.format, 'with_scores');
+    assert.equal(changed.formatLog.length, 1);
+    assert.equal(changed.formatLog[0].value, 'with_scores');
+    // Нажатие со старым форматом: отказ, интерфейс перестраивает отчёт в новом формате.
+    w.responses[1].answers_json.edit = { count: 1 };
+    await assert.rejects(send(w, leaderA, { fingerprint: '11:0,12:1' }), (e) => e.httpStatus === 409 && e.details.format === 'with_scores');
+    const withScores = {
+      format: 'with_scores', teacher: 'Учитель А', department: 'Кафедра', date: '2026-12-02', className: '7А', subject: 'Предмет', online: false,
+      observerCount: 2, lessonLevel: 'средний', observers: ['Наблюдатель 1', 'Наблюдатель 2'], total: 78, max: 100, percent: 78, preliminary: false,
+      scoreLevel: 3, observerLevels: [3, 2], observerLowest: 2, limit: [], blocks: [{ n: 1, title: 'Блок', values: [3, 3], mean: 3, max: 3, percent: 100 }],
+      totalRow: { values: [82, 74], mean: 78, max: 100, percent: 78 }, strengths: [], weak: [], reviews: [{ name: 'Наблюдатель 1', scoreLevel: 3, observerLevel: 3, text: '', practice: '' }],
+    };
+    const second = await send(w, leaderA, { fingerprint: '11:0,12:1', format: 'with_scores', snapshot: withScores });
+    const list = [...w.cards.values()][0].published_payload.deliveries;
+    assert.deepEqual(list.map((d) => d.format), ['no_scores', 'with_scores']);
+    assert.equal(second.format, 'with_scores');
+    assert.equal(list[0].snapshot.format, 'no_scores');
+    assert.equal(JSON.stringify(list[1].snapshot).includes(observers[0].name), false);
+  });
+});
+
+test('lesson reports: department head gets one Pulse notice per lesson, self-analysis gives none', async () => {
+  await withWorld({}, async (w) => {
+    const directory = require('../lesson-visit-projects').normalizeDraft(w.project).directory;
+    assert.equal(await delivery.notifyLessonReportLeaders(w.pool, w.project, w.responses[0].answers_json.general, directory), 1);
+    assert.equal(await delivery.notifyLessonReportLeaders(w.pool, w.project, w.responses[1].answers_json.general, directory), 0);
+    assert.equal(await delivery.notifyLessonReportLeaders(w.pool, w.project, w.responses[3].answers_json.general, directory), 0);
+    assert.equal(w.notices.length, 1);
+    assert.equal(w.notices[0].email, leaderA.email);
+  });
+});
+
+test('lesson report rows are not teacher cards', () => {
+  const src = require('fs').readFileSync(require('path').join(__dirname, 'visit-checklist-cloud-snapshot.js'), 'utf8');
+  assert.equal((src.match(/NOT LIKE 'lesson-report:%'/g) || []).length, 2);
+});
+}
 
 test('dashboard filter accepts any available maximum from 1 to 100', () => {
   const { normalizeFilters } = require('./visit-checklist-dashboard-filters');

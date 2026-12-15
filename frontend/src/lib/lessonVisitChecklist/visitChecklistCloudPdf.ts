@@ -20,6 +20,9 @@ import {
   shortName,
   type LessonPdfData,
   type ReportTone,
+  type TeacherLessonReport,
+  type TeacherLessonReportNoScores,
+  type TeacherLessonReportWithScores,
   type TeacherPdfData,
 } from './reportPresentation';
 
@@ -686,14 +689,30 @@ async function newReportDoc(assets: ReportPdfAssets, footerTitle: string, title:
 const totalText = (total: number | null, max: number, percent: number | null) =>
   total == null || percent == null ? 'нет итога' : `${displayScore(total, max)} из ${max}`;
 
-/** «Отчёт по уроку»: собирает PDF по данным lessonPdfData. */
-export async function buildLessonReportPdf(data: LessonPdfData, assets: ReportPdfAssets): Promise<jsPDF> {
-  const w = await newReportDoc(assets, 'Отчёт по уроку', `Отчёт по уроку ${dateRu(data.date)}`);
+/**
+ * «Отчёт по уроку»: собирает PDF по данным lessonPdfData.
+ * forTeacher: формат «с баллами» для учителя: наблюдатели уже «Наблюдатель N» (имена не сокращаются),
+ * в шапке число наблюдателей, в колонтитуле «Отчёт по уроку для учителя».
+ */
+export async function buildLessonReportPdf(
+  data: LessonPdfData,
+  assets: ReportPdfAssets,
+  opts: { forTeacher?: boolean } = {},
+): Promise<jsPDF> {
+  const forTeacher = opts.forTeacher === true;
+  const nameOf = (name: string) => (forTeacher ? name : shortName(name));
+  const w = await newReportDoc(
+    assets,
+    forTeacher ? TEACHER_REPORT_FOOTER : 'Отчёт по уроку',
+    `Отчёт по уроку ${dateRu(data.date)}`,
+  );
   const facts = [
     `Учитель: ${data.teacher}`,
     `Кафедра: ${data.department}`,
     `Дата: ${dateRu(data.date)} · класс: ${data.className || '-'} · предмет: ${data.subject || '-'}${data.online ? ' · онлайн' : ''}`,
-    `${data.observers.length > 1 ? 'Наблюдатели' : 'Наблюдатель'}: ${data.observers.map(shortName).join(', ')}`,
+    forTeacher
+      ? `Наблюдателей на уроке: ${data.observers.length}`
+      : `${data.observers.length > 1 ? 'Наблюдатели' : 'Наблюдатель'}: ${data.observers.map(shortName).join(', ')}`,
   ];
   const corner = [
     { label: 'по баллам: ', value: levelLower(data.scoreLevel) },
@@ -709,13 +728,13 @@ export async function buildLessonReportPdf(data: LessonPdfData, assets: ReportPd
   w.section('Баллы по блокам');
   // Колонка наблюдателя по ширине его фамилии (заголовок переносится по словам, не по буквам).
   w.font('regular', 8.5);
-  const widest = Math.max(...data.observers.flatMap((o) => shortName(o).split(' ').map((p) => w.doc.getTextWidth(p))), 30);
+  const widest = Math.max(...data.observers.flatMap((o) => nameOf(o).split(' ').map((p) => w.doc.getTextWidth(p))), 30);
   const obsW = Math.min(90, Math.max(48, widest + 14, 200 / Math.max(1, data.observers.length)));
   const fixed = obsW * data.observers.length + 50 + 42 + 42;
   w.table(
     [
       { title: 'Блок', width: w.width - fixed },
-      ...data.observers.map((o) => ({ title: shortName(o), width: obsW, align: 'center' as const })),
+      ...data.observers.map((o) => ({ title: nameOf(o), width: obsW, align: 'center' as const })),
       { title: 'Урок', width: 50, align: 'center' },
       { title: 'Макс.', width: 42, align: 'center' },
       { title: '%', width: 42, align: 'center' },
@@ -770,7 +789,7 @@ export async function buildLessonReportPdf(data: LessonPdfData, assets: ReportPd
   for (const r of data.reviews) {
     w.ensure(44);
     w.segments([
-      { text: shortName(r.name), key: 'medium', color: REPORT_PDF_COLORS.accent },
+      { text: nameOf(r.name), key: 'medium', color: REPORT_PDF_COLORS.accent },
       { text: ` · по баллам: ${levelLower(r.scoreLevel)} · оценка наблюдателя: ${levelLower(r.observerLevel)}`, key: 'regular' },
     ]);
     w.paragraph(reportQuotes(r.text) || 'Общие выводы не заполнены.', { color: r.text ? REPORT_PDF_COLORS.text : REPORT_PDF_COLORS.muted });
@@ -779,6 +798,143 @@ export async function buildLessonReportPdf(data: LessonPdfData, assets: ReportPd
   }
   w.footers();
   return w.doc;
+}
+
+/* ── Отчёт по уроку для учителя (ТЗ 15.12.2026): «без баллов» по образцу и «с баллами» ── */
+
+export const TEACHER_REPORT_FOOTER = 'Отчёт по уроку для учителя';
+/** Цвета оценок блоков в отчёте для учителя. */
+export const TEACHER_GRADE_COLORS: Record<string, string> = {
+  'зона роста': '#A8394B',
+  норма: '#8C8C8C',
+  'сильная сторона': '#333333',
+  'не оценивался': '#8C8C8C',
+};
+
+/** Данные формата «с баллами» в виде данных полного отчёта (наблюдатели уже «Наблюдатель N»). */
+export function teacherReportAsLessonPdf(report: TeacherLessonReportWithScores): LessonPdfData {
+  return {
+    teacher: report.teacher,
+    department: report.department,
+    date: report.date,
+    className: report.className,
+    subject: report.subject,
+    online: report.online,
+    observers: report.observers,
+    total: report.total,
+    max: report.max,
+    percent: report.percent,
+    preliminary: report.preliminary,
+    scoreLevel: report.scoreLevel,
+    observerLevels: report.observerLevels,
+    observerLowest: report.observerLowest,
+    limit: report.limit,
+    blocks: report.blocks,
+    totalRow: report.totalRow,
+    strengths: report.strengths,
+    weak: report.weak,
+    reviews: report.reviews,
+  };
+}
+
+/** «Отчёт по уроку для учителя» в формате «без баллов»: как образец, без чисел и имён наблюдателей. */
+async function buildTeacherNoScoresPdf(report: TeacherLessonReportNoScores, assets: ReportPdfAssets): Promise<jsPDF> {
+  const w = await newReportDoc(assets, TEACHER_REPORT_FOOTER, `Отчёт по уроку ${dateRu(report.date)}`);
+  const { doc } = w;
+  const boxW = 180;
+  const leftW = w.width - boxW - 18;
+  const startY = w.y;
+  w.font('medium', 19, REPORT_PDF_COLORS.accent);
+  doc.text('Отчёт по уроку', w.ML, startY, { baseline: 'top' });
+  let y = startY + 30;
+  const line = (text: string, key: ReportPdfFontKey, color: string) => {
+    for (const l of w.lines(text, leftW, key, 10.5)) {
+      w.font(key, 10.5, color);
+      doc.text(l, w.ML, y, { baseline: 'top' });
+      y += 15;
+    }
+  };
+  line([report.teacher, report.department].filter(Boolean).join(' · '), 'medium', REPORT_PDF_COLORS.text);
+  line(
+    [dateRu(report.date), report.className ? `${report.className} класс` : '', report.subject, report.online ? 'онлайн' : '']
+      .filter(Boolean)
+      .join(' · '),
+    'light',
+    REPORT_PDF_COLORS.text,
+  );
+  line(`Наблюдателей на уроке: ${report.observerCount}`, 'light', REPORT_PDF_COLORS.muted);
+  // Рамка «Уровень урока» справа: подпись и уровень словами, без чисел.
+  const bx = w.W - w.MR - boxW;
+  const boxH = 74;
+  doc.setFillColor(REPORT_PDF_COLORS.white);
+  doc.setDrawColor(REPORT_PDF_COLORS.boxBorder);
+  doc.setLineWidth(0.6);
+  doc.rect(bx, startY, boxW, boxH, 'FD');
+  w.font('light', 9, REPORT_PDF_COLORS.muted);
+  doc.text('Уровень урока', bx + boxW / 2, startY + 10, { align: 'center', baseline: 'top' });
+  w.font('medium', 15, REPORT_PDF_COLORS.accent);
+  doc.text(report.lessonLevel, bx + boxW / 2, startY + 26, { align: 'center', baseline: 'top' });
+  w.y = Math.max(y, startY + boxH) + 12;
+
+  w.section('Блоки урока');
+  w.table(
+    [
+      { title: 'Блок', width: w.width - 150 },
+      { title: 'Оценка', width: 150 },
+    ],
+    report.blocks.map((b) => [
+      { text: reportBlockName(b), font: 'regular', color: REPORT_PDF_COLORS.blockName },
+      { text: b.grade, font: 'medium', color: TEACHER_GRADE_COLORS[b.grade] || REPORT_PDF_COLORS.text },
+    ]),
+  );
+
+  w.section('Сильные стороны урока');
+  if (report.strengths.length) w.bullets(report.strengths.map((s) => `${s.code} ${s.title}`));
+  else w.paragraph('Пунктов с полным баллом у всех наблюдателей нет.');
+
+  w.section('Над чем стоит работать');
+  if (report.growth.length) {
+    w.table(
+      [
+        { title: 'Пункт', width: 160 },
+        { title: 'Что отметили наблюдатели', width: w.width - 160 },
+      ],
+      report.growth.map((item) => [
+        { text: `${item.code} ${item.title}`, font: 'regular', color: REPORT_PDF_COLORS.blockName },
+        { text: item.answers.map((a) => `${a.name}: ${reportQuotes(a.answer)}`).join('; '), color: REPORT_PDF_COLORS.plain },
+      ]),
+    );
+  } else {
+    w.paragraph('Пунктов, над которыми стоит работать, нет.');
+  }
+
+  w.section('Отзывы наблюдателей', 60);
+  for (const r of report.reviews) {
+    w.ensure(44);
+    w.segments([{ text: `${r.name} · оценка урока: ${r.level}`, key: 'medium', color: REPORT_PDF_COLORS.accent }]);
+    w.paragraph(reportQuotes(r.text) || 'Общие выводы не заполнены.', {
+      indent: 12,
+      color: r.text ? REPORT_PDF_COLORS.text : REPORT_PDF_COLORS.muted,
+    });
+    w.y += 6;
+  }
+  w.footers();
+  return doc;
+}
+
+/** PDF «Отчёт по уроку для учителя» в формате снимка: «без баллов» или «с баллами». */
+export async function buildTeacherLessonReportPdf(report: TeacherLessonReport, assets: ReportPdfAssets): Promise<jsPDF> {
+  return report.format === 'with_scores'
+    ? buildLessonReportPdf(teacherReportAsLessonPdf(report), assets, { forTeacher: true })
+    : buildTeacherNoScoresPdf(report, assets);
+}
+
+export async function downloadTeacherLessonReportPdf(report: TeacherLessonReport): Promise<void> {
+  const doc = await buildTeacherLessonReportPdf(report, await loadReportPdfAssets());
+  downloadPdfBlobAsFile(
+    doc.output('blob'),
+    reportPdfFileName(['Отчёт_по_уроку_для_учителя', report.teacher.split(/\s+/)[0] || '', dateRu(report.date), report.className]),
+  );
 }
 
 /** «Сводка по педагогу» за период: собирает PDF по данным teacherPdfData. */

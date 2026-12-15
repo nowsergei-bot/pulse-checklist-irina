@@ -1,6 +1,6 @@
 import '../../styles/lessonAnalytics.css';
 import { useEffect, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { getLessonVisitProject, getVisitChecklistDashboardMe } from '../../api/visitChecklist';
 import { type VisitChecklistDashCard, type VisitChecklistPublishedMine } from '../../api/visitChecklist';
 import { useDocumentTitle } from '../../hooks/useDocumentTitle';
@@ -40,13 +40,38 @@ import VisitChecklistCardInsightsPanel, { VisitChecklistDraftBlock } from './Vis
 import { VisitChecklistTeacherCharts } from './VisitChecklistCloudCharts';
 import './visitChecklistCloud.css';
 import VisitReportInbox from '../../components/visitReportDelivery/VisitReportInbox';
+import { DepartmentLessonReports } from '../../components/visitReportDelivery/VisitReportSend';
+import type { MyLessonReport } from '../../api/visitReportDelivery';
+import { cacheLessonReportsMenu, LESSON_REPORTS_NAV_TITLE, LESSON_REPORTS_SECTION_QUERY } from '../../lib/visitChecklistNav';
 
 function pct(ratio: number | null | undefined): string {
   return `${scorePct(ratio)}%`;
 }
 
 export default function VisitChecklistTeacherCabinetPage() {
+  // «Отчёты по урокам кафедры» открываются на этой же странице (?section=department), своего адреса у кабинета нет.
+  const [params] = useSearchParams();
+  if (params.get('section') === LESSON_REPORTS_SECTION_QUERY) return <DepartmentLessonReportsPage />;
+  return <TeacherFeedbackPage />;
+}
+
+function DepartmentLessonReportsPage() {
+  useDocumentTitle(LESSON_REPORTS_NAV_TITLE);
+  return (
+    <div className="page vcd-page mo-eng-dash-page">
+      <header className="mo-eng-dash-hero vcd-hero">
+        <p className="mo-eng-dash-kicker">Чек-лист посещения урока</p>
+        <h1 className="mo-eng-dash-hero-title">{LESSON_REPORTS_NAV_TITLE}</h1>
+        <p className="vcd-hero__lead">Отчёты по урокам с полным итогом. Откройте отчёт, чтобы отправить его учителю.</p>
+      </header>
+      <DepartmentLessonReports />
+    </div>
+  );
+}
+
+function TeacherFeedbackPage() {
   const [cards, setCards] = useState<VisitChecklistPublishedMine[] | null>(null);
+  const [lessonReports, setLessonReports] = useState<MyLessonReport[] | null>(null);
   const [directory, setDirectory] = useState<LessonVisitDirectory | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [pdfBusy, setPdfBusy] = useState<string | null>(null);
@@ -62,7 +87,11 @@ export default function VisitChecklistTeacherCabinetPage() {
     let cancelled = false;
     void getVisitChecklistDashboardMe()
       .then((data) => {
-        if (!cancelled) setCards(data.cards);
+        if (cancelled) return;
+        setCards(data.cards);
+        setLessonReports(data.lessonReports);
+        // Пункт меню «Отчёты по урокам кафедры»: доступ решает сервер.
+        cacheLessonReportsMenu({ allowed: data.lessonReportsAccess.allowed });
       })
       .catch((e) => {
         if (!cancelled) setErr(e instanceof Error ? e.message : 'Не удалось загрузить карточку');
@@ -122,7 +151,7 @@ export default function VisitChecklistTeacherCabinetPage() {
           Здесь появляется карточка после того, как методист отправит её в кабинет.
         </p>
       </header>
-      <VisitReportInbox />
+      <VisitReportInbox reports={err ? [] : lessonReports} />
       {err ? (
         <p className="err card glass-surface" style={{ marginTop: '1rem', padding: '0.85rem' }}>
           {err}

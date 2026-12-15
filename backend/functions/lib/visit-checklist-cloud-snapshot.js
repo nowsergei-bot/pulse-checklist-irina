@@ -90,12 +90,13 @@ async function loadResponseRows(pool, projectId) {
   return r.rows;
 }
 
+/** Строки «lesson-report:…» хранят отправки отчётов по урокам (visit-report-delivery), это не карточки учителей. */
 async function loadCardRows(pool, projectId) {
   const r = await pool.query(
     `SELECT teacher_key, narrative, narrative_source, status, agreed_at, published_at,
             published_payload, staff_email, staff_id
      FROM lesson_visit_teacher_cards
-     WHERE project_id = $1`,
+     WHERE project_id = $1 AND teacher_key NOT LIKE 'lesson-report:%'`,
     [projectId],
   );
   return r.rows;
@@ -885,7 +886,7 @@ async function readMyPublishedCards(pool, user) {
             c.staff_email, p.title
      FROM lesson_visit_teacher_cards c
      JOIN lesson_visit_projects p ON p.id = c.project_id
-     WHERE c.published_at IS NOT NULL`,
+     WHERE c.published_at IS NOT NULL AND c.teacher_key NOT LIKE 'lesson-report:%'`,
   );
   const cards = [];
   for (const row of r.rows) {

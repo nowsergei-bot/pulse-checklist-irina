@@ -3,12 +3,14 @@
 const { randomUUID } = require('crypto');
 
 /**
- * Временно: руководители кафедр не отправляют обратную связь учителям (с 09.11.2026).
- * Чтобы снова включить отправку, поставить true здесь и в frontend/src/api/visitReportDelivery.ts.
- * Предпросмотр, статус и уже отправленные отчёты работают как раньше.
+ * Отправка отчёта по уроку учителю (раздел «Отчёты по урокам кафедры», ТЗ 15.12.2026).
+ * Выключена с 09.11.2026. Чтобы включить, поставить true здесь и в frontend/src/api/visitReportDelivery.ts.
+ * Просмотр отчётов, статусы и уже отправленные отчёты работают и при выключенной отправке.
  */
-const TEACHER_FEEDBACK_SENDING_ENABLED = false;
+const TEACHER_FEEDBACK_SENDING_ENABLED = true;
 const TEACHER_FEEDBACK_SENDING_DISABLED_MESSAGE = 'Отправка обратной связи учителям временно недоступна';
+/** Прежняя отправка через «урок v3» (сырые ответы, баллы, ФИО, комментарий) закрыта навсегда. */
+const LEGACY_SENDING_CLOSED_MESSAGE = 'Отчёт учителю отправляется из раздела «Отчёты по урокам кафедры»';
 
 function problem(status, message) {
   const error = new Error(message);
@@ -59,7 +61,8 @@ function createDeliveryService({ repository, readLesson, authorize, canonicalHas
       return row;
     },
     async send(db, actor, snapshotId, requestKey) {
-      if (!TEACHER_FEEDBACK_SENDING_ENABLED) throw problem(403, TEACHER_FEEDBACK_SENDING_DISABLED_MESSAGE);
+      // Старый путь отдаёт учителю сырые ответы с баллами и ФИО: не открывается даже при включённой отправке.
+      throw problem(403, LEGACY_SENDING_CLOSED_MESSAGE);
       if (typeof requestKey !== 'string' || !requestKey.trim() || requestKey.length > 200) {
         throw problem(400, 'Требуется ключ отправки');
       }
@@ -126,9 +129,682 @@ function createDeliveryService({ repository, readLesson, authorize, canonicalHas
   };
 }
 
+/* ───────────── «Отчёты по урокам кафедры» и отправка учителю (ТЗ 15.12.2026) ───────────── */
+
+/**
+ * Хранение без миграций: одна строка lesson_visit_teacher_cards на урок основного проекта,
+ * teacher_key = 'lesson-report:' + ключ урока (учитель|дата|предмет|класс, как в аналитике),
+ * status = 'lesson_report', published_payload = { lesson, viewed, deliveries }.
+ * Обычные карточки учителей эти строки не видят (фильтр по префиксу в visit-checklist-cloud-snapshot).
+ * Формат отчёта для учителя и журнал переключений: lesson_visit_projects.state_json.teacherReport.
+ */
+const LESSON_REPORT_KEY_PREFIX = 'lesson-report:';
+const LESSON_REPORT_STATUS = 'lesson_report';
+const LESSON_REPORT_FORMATS = Object.freeze({ no_scores: 'без баллов', with_scores: 'с баллами' });
+const DEFAULT_LESSON_REPORT_FORMAT = 'no_scores';
+const LESSON_REPORT_SECTION_PATH = '/cabinet/feedback/me?section=department';
+const MY_LESSON_REPORTS_PATH = '/cabinet/feedback/me';
+/** Для тестов: включение отправки без смены константы. */
+const lessonReportSending = { enabled: TEACHER_FEEDBACK_SENDING_ENABLED };
+
+const OBSERVER_LABEL = /^Наблюдатель \d{1,2}$/;
+const LEVEL_WORDS = ['очень низкий', 'низкий', 'средний', 'высокий', 'очень высокий', 'нет оценки'];
+const BLOCK_GRADES = ['сильная сторона', 'норма', 'зона роста', 'не оценивался'];
+const SELF_ANALYSIS_RE = /само[\s-]?анализ|самооценка|^self(?:$|[ -])|^samoanaliz$/i;
+
+const collapse = (v) => String(v == null ? '' : v).replace(/\s+/g, ' ').trim();
+const personKey = (v) => require('./english-assessment-match').normalizePersonName(v);
+
+/** Кафедра записи справочника на дату урока (как departmentIdOn в аналитике). */
+function teacherDepartmentOn(teacher, date) {
+  const history = (Array.isArray(teacher && teacher.departmentHistory) ? teacher.departmentHistory : [])
+    .filter((h) => h && h.departmentId && /^\d{4}-\d{2}-\d{2}$/.test(h.until || ''))
+    .sort((a, b) => a.until.localeCompare(b.until));
+  if (!history.length) return (teacher && teacher.departmentId) || '';
+  if (!date) return history[0].departmentId;
+  const past = history.find((h) => date < h.until);
+  return past ? past.departmentId : (teacher && teacher.departmentId) || '';
+}
+
+/** Учитель, дата и кафедра чек-листа по общим полям ответа и справочнику проекта. */
+function responseLessonInfo(general, directory) {
+  const { applyTeacherAliases } = require('./lesson-visit-checklist');
+  const g = applyTeacherAliases(general && typeof general === 'object' ? general : {});
+  const get = (...keys) => keys.map((k) => collapse(g[k])).find(Boolean) || '';
+  const teachers = [
+    ...((directory && directory.teachers) || []),
+    ...((directory && directory.retiredTeachers) || []),
+  ];
+  const id = get('teacher_id');
+  const named = get('teacher_name', 'teacher') || (/\s/.test(id) ? id : '');
+  const teacher =
+    teachers.find((t) => String(t.id) === id) ||
+    (named ? teachers.find((t) => personKey(t.name) === personKey(named)) : null) ||
+    null;
+  const rawDate = get('visit_date', 'date').slice(0, 10);
+  const date = /^\d{4}-\d{2}-\d{2}$/.test(rawDate) ? rawDate : '';
+  const format = get('visit_format', 'format', 'visitFormat', 'lesson_format');
+  return {
+    teacherId: teacher ? String(teacher.id) : '',
+    teacherName: teacher ? collapse(teacher.name) : named,
+    teacherKey: personKey(teacher ? teacher.name : named),
+    departmentId: teacher ? teacherDepartmentOn(teacher, date) || null : collapse(g.department_id) || null,
+    date,
+    className: get('class_name', 'class', 'className'),
+    subject: get('subject', 'lesson_subject', 'discipline'),
+    observer: get('visitor_name', 'visitor', 'observer'),
+    self: SELF_ANALYSIS_RE.test(format),
+  };
+}
+
+/** Отпечаток данных урока: номера чек-листов и число их правок (так же считает интерфейс). */
+function lessonReportFingerprint(rows) {
+  return [...rows]
+    .map((r) => `${Number(r.id)}:${Number((r.edit && r.edit.count) || (r.answers_json && r.answers_json.edit && r.answers_json.edit.count) || 0)}`)
+    .sort((a, b) => Number(a.split(':')[0]) - Number(b.split(':')[0]))
+    .join(',');
+}
+
+/** Формат отчёта для учителя из state_json проекта. */
+function lessonReportSettings(stateJson) {
+  const raw = stateJson && stateJson.teacherReport && typeof stateJson.teacherReport === 'object' ? stateJson.teacherReport : {};
+  const format = Object.hasOwn(LESSON_REPORT_FORMATS, raw.format) ? raw.format : DEFAULT_LESSON_REPORT_FORMAT;
+  const log = Array.isArray(raw.log) ? raw.log.slice(-200) : [];
+  return { format, log };
+}
+
+/* ── Белый список снимка для учителя ── */
+
+function plainText(value, max = 20000) {
+  if (value == null) return '';
+  if (typeof value !== 'string') throw problem(400, 'Отчёт для учителя: ожидался текст');
+  return value.slice(0, max);
+}
+function smallInt(value, max = 100) {
+  const n = Number(value);
+  if (!Number.isInteger(n) || n < 0 || n > max) throw problem(400, 'Отчёт для учителя: неверное число');
+  return n;
+}
+function oneOf(value, list) {
+  if (!list.includes(value)) throw problem(400, 'Отчёт для учителя: неизвестное значение');
+  return value;
+}
+function observerLabel(value) {
+  if (typeof value !== 'string' || !OBSERVER_LABEL.test(value)) {
+    throw problem(400, 'Отчёт для учителя: вместо имени наблюдателя должно стоять «Наблюдатель N»');
+  }
+  return value;
+}
+function num(value) {
+  if (value == null) return null;
+  const n = Number(value);
+  if (!Number.isFinite(n)) throw problem(400, 'Отчёт для учителя: неверное число');
+  return n;
+}
+function list(value, mapItem, max = 200) {
+  if (!Array.isArray(value)) throw problem(400, 'Отчёт для учителя: ожидался список');
+  return value.slice(0, max).map(mapItem);
+}
+const answersOf = (a) => list(a, (x) => ({ name: observerLabel(x && x.name), answer: plainText(x && x.answer, 2000) }), 20);
+const levelIndex = (v) => {
+  const n = Number(v);
+  if (!Number.isInteger(n) || n < -1 || n > 4) throw problem(400, 'Отчёт для учителя: неверный уровень');
+  return n;
+};
+
+/**
+ * Снимок отчёта для учителя: собирается заново только из разрешённых полей (лишние поля отбрасываются).
+ * Формат «без баллов»: ни одного числа, кроме номера блока и числа наблюдателей.
+ * Оба формата: наблюдатели только «Наблюдатель N»; ФИО наблюдателей урока (observerNames) нигде,
+ * кроме текста отзывов (там руководитель видит предупреждение, текст не вырезается).
+ */
+function sanitizeTeacherLessonReport(snapshot, { format, observerNames = [], teacherName = '' } = {}) {
+  const src = snapshot && typeof snapshot === 'object' ? snapshot : {};
+  oneOf(format, Object.keys(LESSON_REPORT_FORMATS));
+  if (src.format !== format) throw problem(409, 'Формат отчёта для учителя изменился. Откройте отчёт заново');
+  const head = {
+    kind: 'teacher-lesson-report',
+    format,
+    teacher: plainText(src.teacher, 300),
+    department: plainText(src.department, 300),
+    date: /^\d{4}-\d{2}-\d{2}$/.test(String(src.date || '')) ? String(src.date) : '',
+    className: plainText(src.className, 100),
+    subject: plainText(src.subject, 200),
+    online: src.online === true,
+    observerCount: smallInt(src.observerCount, 20),
+    lessonLevel: oneOf(src.lessonLevel, LEVEL_WORDS),
+  };
+  let out;
+  if (format === 'no_scores') {
+    out = {
+      ...head,
+      blocks: list(src.blocks, (b) => ({ n: smallInt(b && b.n, 20), title: plainText(b && b.title, 300), grade: oneOf(b && b.grade, BLOCK_GRADES) }), 20),
+      strengths: list(src.strengths, (i) => ({ code: plainText(i && i.code, 20), title: plainText(i && i.title, 300) })),
+      growth: list(src.growth, (i) => ({ code: plainText(i && i.code, 20), title: plainText(i && i.title, 300), answers: answersOf(i && i.answers) })),
+      reviews: list(src.reviews, (r) => ({ name: observerLabel(r && r.name), level: oneOf(r && r.level, LEVEL_WORDS), text: plainText(r && r.text) }), 20),
+    };
+  } else {
+    out = {
+      ...head,
+      observers: list(src.observers, observerLabel, 20),
+      total: num(src.total),
+      max: num(src.max),
+      percent: num(src.percent),
+      preliminary: src.preliminary === true,
+      scoreLevel: levelIndex(src.scoreLevel),
+      observerLevels: list(src.observerLevels, levelIndex, 20),
+      observerLowest: levelIndex(src.observerLowest),
+      limit: list(src.limit, (c) => plainText(c, 20), 20),
+      blocks: list(src.blocks, (b) => ({
+        n: smallInt(b && b.n, 20), title: plainText(b && b.title, 300), values: list(b && b.values, num, 20),
+        mean: num(b && b.mean), max: num(b && b.max), percent: num(b && b.percent),
+      }), 20),
+      totalRow: {
+        values: list(src.totalRow && src.totalRow.values, num, 20),
+        mean: num(src.totalRow && src.totalRow.mean), max: num(src.totalRow && src.totalRow.max), percent: num(src.totalRow && src.totalRow.percent),
+      },
+      strengths: list(src.strengths, (i) => ({ code: plainText(i && i.code, 20), title: plainText(i && i.title, 300) })),
+      weak: list(src.weak, (i) => ({
+        code: plainText(i && i.code, 20), title: plainText(i && i.title, 300), answers: answersOf(i && i.answers),
+        value: num(i && i.value), max: num(i && i.max), percent: num(i && i.percent),
+      })),
+      reviews: list(src.reviews, (r) => ({
+        name: observerLabel(r && r.name), scoreLevel: levelIndex(r && r.scoreLevel), observerLevel: levelIndex(r && r.observerLevel),
+        text: plainText(r && r.text), practice: plainText(r && r.practice),
+      }), 20),
+    };
+  }
+  // ФИО наблюдателей нигде, кроме текста отзывов (полное ФИО, «Фамилия И.О.», «Фамилия Имя»).
+  const teacher = personKey(teacherName || out.teacher);
+  const forms = new Set();
+  for (const raw of observerNames) {
+    const key = personKey(raw);
+    if (!key || key === teacher) continue;
+    const parts = key.split(' ');
+    forms.add(key);
+    if (parts.length >= 2) {
+      forms.add(`${parts[0]} ${parts[1]}`);
+      forms.add(`${parts[0]} ${parts.slice(1).map((p) => p[0]).join('')}`);
+    }
+  }
+  const strings = [];
+  const walk = (value, path) => {
+    if (typeof value === 'string') strings.push({ value, path });
+    else if (Array.isArray(value)) value.forEach((v, i) => walk(v, `${path}.${i}`));
+    else if (value && typeof value === 'object') for (const [k, v] of Object.entries(value)) walk(v, `${path}.${k}`);
+  };
+  walk(out, '');
+  for (const { value, path } of strings) {
+    if (/^\.reviews\.\d+\.(text|practice)$/.test(path)) continue;
+    const text = ` ${personKey(value)} `;
+    for (const form of forms) {
+      if (form.length >= 5 && text.includes(` ${form} `)) throw problem(400, 'В отчёте для учителя найдено имя наблюдателя');
+    }
+  }
+  return out;
+}
+
+/* ── Доступ, справочник и учётные записи ── */
+
+async function lessonReportContext(pool, actor, viaAdminKey) {
+  const { resolveDefaultSharedProject } = require('./visit-checklist-cloud-snapshot');
+  const { activeLeaderGrants } = require('./visit-checklist-department-access');
+  const { lessonReportsAccess } = require('./visit-checklist-analytics-access');
+  const project = await resolveDefaultSharedProject(pool);
+  if (!project) throw problem(404, 'Нет общего проекта чек-листа');
+  const config = (project.state_json && project.state_json.pulse_v3) || {};
+  const grants = actor && actor.id != null ? activeLeaderGrants(config, actor.id, 'send') : [];
+  const access = lessonReportsAccess(actor, viaAdminKey, grants);
+  return { project, access };
+}
+
+/** Учётная запись учителя справочника: почта из справочника сотрудников, иначе единственное совпадение ФИО. */
+async function teacherAccountResolver(db) {
+  const users = (await db.query('SELECT id, email, display_name FROM users')).rows;
+  let staff = [];
+  try {
+    staff = (await db.query('SELECT email, full_name FROM job_description_staff WHERE COALESCE(archived, FALSE) = FALSE')).rows;
+  } catch {
+    staff = [];
+  }
+  const byEmail = new Map();
+  for (const u of users) {
+    const email = collapse(u.email).toLowerCase();
+    if (email) byEmail.set(email, u);
+  }
+  return (teacherName) => {
+    const key = personKey(teacherName);
+    if (!key) return null;
+    const fromStaff = [
+      ...new Set(staff.filter((r) => personKey(r.full_name) === key).map((r) => collapse(r.email).toLowerCase()).filter(Boolean)),
+    ]
+      .map((email) => byEmail.get(email))
+      .filter(Boolean);
+    const unique = (rows) => [...new Map(rows.map((u) => [String(u.id), u])).values()];
+    let hit = unique(fromStaff);
+    if (hit.length !== 1) hit = unique(users.filter((u) => personKey(u.display_name) === key));
+    if (hit.length !== 1) return null;
+    return { user_id: Number(hit[0].id), email: collapse(hit[0].email).toLowerCase() || null };
+  };
+}
+
+async function readLessonReportRows(db, projectId, opts = {}) {
+  const r = await db.query(
+    `SELECT teacher_key, published_payload, published_at, staff_email
+     FROM lesson_visit_teacher_cards
+     WHERE project_id = $1 AND teacher_key LIKE 'lesson-report:%'${opts.sentOnly ? ' AND published_at IS NOT NULL' : ''}`,
+    [projectId],
+  );
+  return r.rows.map((row) => ({
+    key: String(row.teacher_key).slice(LESSON_REPORT_KEY_PREFIX.length),
+    payload: row.published_payload && typeof row.published_payload === 'object' ? row.published_payload : {},
+  }));
+}
+
+/** Сведения об отправке без снимка (для списка руководителя и выгрузки). */
+function deliveryMeta(d) {
+  return {
+    id: d.id,
+    version: d.version,
+    format: d.format,
+    fingerprint: d.fingerprint,
+    sent_at: d.sent_at,
+    sent_by_name: d.sent_by_name || '',
+    opened_at: d.opened_at || null,
+  };
+}
+
+/** Чек-листы урока из запроса: все в основном проекте, один учитель и одна дата, не самоанализ. */
+async function lessonRowsFor(db, projectId, directory, responseIds) {
+  const ids = [...new Set((Array.isArray(responseIds) ? responseIds : []).map(Number))].filter((n) => Number.isInteger(n) && n > 0);
+  if (!ids.length || ids.length > 20) throw problem(400, 'Не указаны чек-листы урока');
+  const rows = (
+    await db.query(
+      `SELECT id, answers_json, created_at FROM lesson_visit_responses WHERE project_id = $1 AND id = ANY($2::int[]) ORDER BY created_at ASC, id ASC`,
+      [projectId, ids],
+    )
+  ).rows;
+  if (rows.length !== ids.length) throw problem(404, 'Урок не найден');
+  const infos = rows.map((r) => responseLessonInfo(r.answers_json && r.answers_json.general, directory));
+  const first = infos[0];
+  if (
+    infos.some((i) => i.self) ||
+    infos.some((i) => (i.teacherId || i.teacherKey) !== (first.teacherId || first.teacherKey) || i.date !== first.date)
+  ) {
+    throw problem(400, 'Чек-листы относятся к разным урокам');
+  }
+  return { rows, info: first, observers: infos.map((i) => i.observer).filter(Boolean) };
+}
+
+function validLessonKey(raw) {
+  const key = typeof raw === 'string' ? raw.trim() : '';
+  if (!key || key.length > 400) throw problem(400, 'Не указан урок');
+  return key;
+}
+
+/** Строка урока под блокировкой (создаётся при первом обращении). */
+async function lockLessonReportRow(tx, projectId, lessonKey, lesson) {
+  await tx.query(
+    `INSERT INTO lesson_visit_teacher_cards (project_id, teacher_key, status, published_payload, updated_at)
+     VALUES ($1, $2, $3, $4::jsonb, NOW())
+     ON CONFLICT (project_id, teacher_key) DO NOTHING`,
+    [projectId, LESSON_REPORT_KEY_PREFIX + lessonKey, LESSON_REPORT_STATUS, JSON.stringify({ lesson, viewed: {}, deliveries: [] })],
+  );
+  const row = (
+    await tx.query(
+      `SELECT published_payload FROM lesson_visit_teacher_cards WHERE project_id = $1 AND teacher_key = $2 FOR UPDATE`,
+      [projectId, LESSON_REPORT_KEY_PREFIX + lessonKey],
+    )
+  ).rows[0];
+  const payload = row && row.published_payload && typeof row.published_payload === 'object' ? row.published_payload : {};
+  return {
+    lesson: { ...(payload.lesson || {}), ...lesson },
+    viewed: payload.viewed && typeof payload.viewed === 'object' ? payload.viewed : {},
+    deliveries: Array.isArray(payload.deliveries) ? payload.deliveries : [],
+  };
+}
+
+async function saveLessonReportRow(tx, projectId, lessonKey, payload, recipientEmail) {
+  const sent = payload.deliveries.length ? payload.deliveries[0].sent_at : null;
+  await tx.query(
+    `UPDATE lesson_visit_teacher_cards
+     SET published_payload = $3::jsonb, published_at = COALESCE(published_at, $4::timestamptz),
+         staff_email = COALESCE($5, staff_email), updated_at = NOW()
+     WHERE project_id = $1 AND teacher_key = $2`,
+    [projectId, LESSON_REPORT_KEY_PREFIX + lessonKey, JSON.stringify(payload), sent, recipientEmail || null],
+  );
+}
+
+async function inTransaction(pool, fn) {
+  if (typeof pool.connect !== 'function') return fn(pool);
+  const tx = await pool.connect();
+  try {
+    await tx.query('BEGIN');
+    const out = await fn(tx);
+    await tx.query('COMMIT');
+    return out;
+  } catch (error) {
+    await tx.query('ROLLBACK').catch(() => {});
+    throw error;
+  } finally {
+    tx.release();
+  }
+}
+
+/** Уведомление в Пульсе (без почты). */
+async function insertPulseNotice(db, { email, title, body, href, payload }) {
+  const { allowStaffNotification } = require('./staff-notify-policy');
+  const recipient = collapse(email).toLowerCase();
+  if (!recipient || !allowStaffNotification({ email: recipient }, 'lesson_visit_notice')) return false;
+  await db.query(
+    `INSERT INTO jd_notifications (kind, title, body, payload, recipient_staff_id, recipient_email)
+     VALUES ($1,$2,$3,$4::jsonb,NULL,$5)`,
+    ['lesson_visit_notice', String(title).slice(0, 300), String(body).slice(0, 4000), JSON.stringify({ ...(payload || {}), href }), recipient],
+  );
+  return true;
+}
+
+const dateRu = (iso) => (iso ? iso.split('-').reverse().join('.') : '');
+
+/* ── Раздел руководителя ── */
+
+/**
+ * GET раздела: справочник, форма, чек-листы своих кафедр (наши трое: все), статусы уроков и формат.
+ * deps: { normalizeDraft, listResponseRows } из lesson-visit-projects (без кругового require).
+ */
+async function readLessonReportsSection(pool, actor, viaAdminKey, deps) {
+  const { project, access } = await lessonReportContext(pool, actor, viaAdminKey);
+  if (!access.allowed) throw problem(403, 'Раздел доступен руководителям кафедр');
+  const { lessonReportsAllowDepartment } = require('./visit-checklist-analytics-access');
+  const draft = deps.normalizeDraft(project);
+  const directory = draft.directory;
+  const rows = await deps.listResponseRows(pool, project.id);
+  const responses = rows.filter((r) => {
+    const info = responseLessonInfo(r.general, directory);
+    return !info.self && lessonReportsAllowDepartment(access, info.departmentId);
+  });
+  const resolve = await teacherAccountResolver(pool);
+  const teacherIds = new Set(responses.map((r) => responseLessonInfo(r.general, directory).teacherId).filter(Boolean));
+  const linked = {};
+  for (const t of [...(directory.teachers || []), ...(directory.retiredTeachers || [])]) {
+    if (teacherIds.has(String(t.id))) linked[String(t.id)] = Boolean(resolve(t.name));
+  }
+  const stored = await readLessonReportRows(pool, project.id);
+  const lessons = {};
+  for (const { key, payload } of stored) {
+    if (!lessonReportsAllowDepartment(access, payload.lesson && payload.lesson.departmentId)) continue;
+    const viewed = payload.viewed || {};
+    lessons[key] = {
+      viewed_by_me: actor && actor.id != null ? viewed[String(actor.id)] || null : null,
+      deliveries: (payload.deliveries || []).map(deliveryMeta),
+    };
+  }
+  const settings = lessonReportSettings(project.state_json);
+  return {
+    project_id: Number(project.id),
+    access: { all: access.all, departments: access.departments, canSend: access.canSend, canSetFormat: access.canSetFormat },
+    sendingEnabled: lessonReportSending.enabled === true,
+    format: settings.format,
+    formatLog: access.canSetFormat ? settings.log : undefined,
+    checklist: draft.checklist,
+    directory,
+    responses,
+    linkedTeachers: linked,
+    lessons,
+  };
+}
+
+/** Руководитель открыл отчёт: отметка «Просмотрен» (только своему уроку). */
+async function markLessonReportViewed(pool, actor, viaAdminKey, body) {
+  const { project, access } = await lessonReportContext(pool, actor, viaAdminKey);
+  const { lessonReportsAllowDepartment } = require('./visit-checklist-analytics-access');
+  const { normalizeDraft } = require('../lesson-visit-projects');
+  if (!access.allowed || !actor || actor.id == null) throw problem(403, 'Раздел доступен руководителям кафедр');
+  const lessonKey = validLessonKey(body.lesson_key);
+  const { info } = await lessonRowsFor(pool, project.id, normalizeDraft(project).directory, body.response_ids);
+  if (!lessonReportsAllowDepartment(access, info.departmentId)) throw problem(403, 'Урок другой кафедры');
+  return inTransaction(pool, async (tx) => {
+    const payload = await lockLessonReportRow(tx, project.id, lessonKey, lessonSummary(info));
+    const at = payload.viewed[String(actor.id)] || new Date().toISOString();
+    payload.viewed[String(actor.id)] = at;
+    await saveLessonReportRow(tx, project.id, lessonKey, payload, null);
+    return { ok: true, viewed_at: at };
+  });
+}
+
+function lessonSummary(info) {
+  return {
+    teacherId: info.teacherId,
+    teacherName: info.teacherName,
+    departmentId: info.departmentId,
+    date: info.date,
+    className: info.className,
+    subject: info.subject,
+  };
+}
+
+/**
+ * «Отправить учителю»: только своей кафедре (или трое из списка), после просмотра, в текущем формате.
+ * Повтор того же нажатия или отправка без изменений не создаёт второй отправки.
+ */
+async function sendLessonReport(pool, actor, viaAdminKey, body) {
+  if (lessonReportSending.enabled !== true) throw problem(403, TEACHER_FEEDBACK_SENDING_DISABLED_MESSAGE);
+  const { project, access } = await lessonReportContext(pool, actor, viaAdminKey);
+  const { lessonReportsAllowDepartment } = require('./visit-checklist-analytics-access');
+  const { normalizeDraft } = require('../lesson-visit-projects');
+  if (!access.canSend || !actor || actor.id == null) throw problem(403, 'Отправлять отчёты учителям может руководитель кафедры');
+  const lessonKey = validLessonKey(body.lesson_key);
+  const requestKey = typeof body.request_key === 'string' ? body.request_key.trim() : '';
+  if (!requestKey || requestKey.length > 200) throw problem(400, 'Требуется ключ отправки');
+  const directory = normalizeDraft(project).directory;
+  const { rows, info, observers } = await lessonRowsFor(pool, project.id, directory, body.response_ids);
+  if (!lessonReportsAllowDepartment(access, info.departmentId)) throw problem(403, 'Урок другой кафедры');
+  const fingerprint = lessonReportFingerprint(rows);
+  return inTransaction(pool, async (tx) => {
+    // Формат читается в момент нажатия под блокировкой проекта: переключатель не ломает отправку.
+    const fresh = (await tx.query('SELECT state_json FROM lesson_visit_projects WHERE id = $1 FOR SHARE', [project.id])).rows[0];
+    const { format } = lessonReportSettings(fresh && fresh.state_json);
+    const payload = await lockLessonReportRow(tx, project.id, lessonKey, lessonSummary(info));
+    const repeat = payload.deliveries.find((d) => d.request_key === requestKey && d.sent_by_id === Number(actor.id));
+    if (repeat) return { ...deliveryMeta(repeat), repeated: true };
+    if (!payload.viewed[String(actor.id)]) throw problem(409, 'Сначала просмотрите отчёт');
+    if (String(body.fingerprint || '') !== fingerprint) throw problem(409, 'Чек-листы урока изменились. Откройте отчёт заново');
+    if (body.format !== format) {
+      const error = problem(409, 'Формат отчёта для учителя изменился. Откройте отчёт заново');
+      error.details = { format };
+      throw error;
+    }
+    const last = payload.deliveries[payload.deliveries.length - 1];
+    if (last && last.fingerprint === fingerprint && last.format === format) return { ...deliveryMeta(last), repeated: true };
+    const recipient = (await teacherAccountResolver(tx))(info.teacherName);
+    if (!recipient) throw problem(409, 'Учитель не связан с учётной записью');
+    const snapshot = sanitizeTeacherLessonReport(body.snapshot, { format, observerNames: observers, teacherName: info.teacherName });
+    const { randomUUID: uuid } = require('crypto');
+    const delivery = {
+      id: uuid(),
+      version: payload.deliveries.length + 1,
+      format,
+      fingerprint,
+      response_ids: rows.map((r) => Number(r.id)),
+      sent_at: new Date().toISOString(),
+      sent_by_id: Number(actor.id),
+      sent_by_name: collapse(actor.display_name || actor.full_name || actor.email || ''),
+      recipient_user_id: recipient.user_id,
+      recipient_email: recipient.email,
+      request_key: requestKey,
+      opened_at: null,
+      snapshot,
+    };
+    payload.deliveries.push(delivery);
+    await saveLessonReportRow(tx, project.id, lessonKey, payload, recipient.email);
+    await insertPulseNotice(tx, {
+      email: recipient.email,
+      title: delivery.version > 1 ? 'Обновлён отчёт по уроку' : 'Новый отчёт по уроку',
+      body: `Отчёт по уроку ${dateRu(info.date)} · ${info.className} · ${info.subject} в разделе «Моя обратная связь».`,
+      href: `${MY_LESSON_REPORTS_PATH}?report=${encodeURIComponent(delivery.id)}`,
+      payload: { lessonReportId: delivery.id },
+    });
+    return deliveryMeta(delivery);
+  });
+}
+
+/** Переключатель «Формат отчёта для учителя»: только трое из списка, с журналом. */
+async function setLessonReportFormat(pool, actor, viaAdminKey, body) {
+  const { project, access } = await lessonReportContext(pool, actor, viaAdminKey);
+  if (!access.canSetFormat) throw problem(403, 'Формат отчёта для учителя меняют только трое сотрудников из списка');
+  const value = oneOf(body.format, Object.keys(LESSON_REPORT_FORMATS));
+  return inTransaction(pool, async (tx) => {
+    const row = (await tx.query('SELECT state_json FROM lesson_visit_projects WHERE id = $1 FOR UPDATE', [project.id])).rows[0];
+    const settings = lessonReportSettings(row && row.state_json);
+    const entry = { at: new Date().toISOString(), by: collapse(actor.display_name || actor.email || access.viewerKey), value };
+    const next = { format: value, log: [...settings.log, entry] };
+    await tx.query(
+      `UPDATE lesson_visit_projects SET state_json = jsonb_set(COALESCE(state_json, '{}'::jsonb), '{teacherReport}', $2::jsonb, true) WHERE id = $1`,
+      [project.id, JSON.stringify(next)],
+    );
+    return { format: value, formatLog: next.log };
+  });
+}
+
+/* ── Учитель: «Моя обратная связь» ── */
+
+function isRecipient(actor, d) {
+  if (!actor) return false;
+  const email = collapse(actor.email).toLowerCase();
+  return (actor.id != null && Number(d.recipient_user_id) === Number(actor.id)) || Boolean(email && d.recipient_email === email);
+}
+
+/** Отчёты, полученные этим учителем (только свои), новые сверху. */
+async function readMyLessonReports(pool, actor) {
+  const { resolveDefaultSharedProject } = require('./visit-checklist-cloud-snapshot');
+  if (!actor) return [];
+  const project = await resolveDefaultSharedProject(pool);
+  if (!project) return [];
+  const out = [];
+  for (const { key, payload } of await readLessonReportRows(pool, project.id, { sentOnly: true })) {
+    const own = (payload.deliveries || []).filter((d) => isRecipient(actor, d));
+    const latest = own.length ? own[own.length - 1].id : null;
+    for (const d of own) {
+      out.push({
+        id: d.id,
+        lesson_key: key,
+        version: d.version,
+        updated: d.version > 1,
+        latest: d.id === latest,
+        sent_at: d.sent_at,
+        opened_at: d.opened_at || null,
+        format: d.format,
+        report: d.snapshot,
+      });
+    }
+  }
+  return out.sort((a, b) => String(b.sent_at).localeCompare(String(a.sent_at)));
+}
+
+/** Учитель открыл свой отчёт: «Открыт учителем» при первом открытии; чужой отчёт не находится. */
+async function openMyLessonReport(pool, actor, reportId) {
+  const { resolveDefaultSharedProject } = require('./visit-checklist-cloud-snapshot');
+  const id = typeof reportId === 'string' ? reportId.trim() : '';
+  if (!actor || !id) throw problem(404, 'Отчёт не найден');
+  const project = await resolveDefaultSharedProject(pool);
+  if (!project) throw problem(404, 'Отчёт не найден');
+  const found = (await readLessonReportRows(pool, project.id, { sentOnly: true })).find(({ payload }) =>
+    (payload.deliveries || []).some((d) => d.id === id && isRecipient(actor, d)),
+  );
+  if (!found) throw problem(404, 'Отчёт не найден');
+  return inTransaction(pool, async (tx) => {
+    const payload = await lockLessonReportRow(tx, project.id, found.key, {});
+    const d = payload.deliveries.find((x) => x.id === id && isRecipient(actor, x));
+    if (!d) throw problem(404, 'Отчёт не найден');
+    if (!d.opened_at) {
+      d.opened_at = new Date().toISOString();
+      await saveLessonReportRow(tx, project.id, found.key, payload, null);
+    }
+    return { id: d.id, opened_at: d.opened_at };
+  });
+}
+
+/** Сводка для меню: есть ли раздел руководителя и сколько новых уроков (новых считает интерфейс). */
+async function lessonReportsMenuAccess(pool, actor, viaAdminKey) {
+  try {
+    const { access } = await lessonReportContext(pool, actor, viaAdminKey);
+    return { allowed: access.allowed, all: access.all };
+  } catch {
+    return { allowed: false, all: false };
+  }
+}
+
+/**
+ * Уведомление руководителям кафедры: наблюдатель отправил чек-лист по уроку кафедры (один раз на урок).
+ * Самоанализ не уведомляет. Без почты. Ошибки не мешают сохранению чек-листа.
+ */
+async function notifyLessonReportLeaders(pool, projectRow, general, directory) {
+  try {
+    const info = responseLessonInfo(general, directory);
+    if (info.self || !info.departmentId || !info.date) return 0;
+    const config = (projectRow && projectRow.state_json && projectRow.state_json.pulse_v3) || {};
+    const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Moscow', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
+    const leaderIds = [
+      ...new Set(
+        (config.leaders || [])
+          .filter((l) => String(l.department_id) === String(info.departmentId) && l.valid_from && l.valid_from <= today && (!l.valid_until || l.valid_until > today))
+          .map((l) => Number(l.user_id))
+          .filter(Number.isFinite),
+      ),
+    ];
+    if (!leaderIds.length) return 0;
+    const users = (await pool.query('SELECT id, email FROM users WHERE id = ANY($1::int[])', [leaderIds])).rows;
+    const lessonRef = [info.teacherId || info.teacherKey, info.date, personKey(info.subject), personKey(info.className)].join('|');
+    let sent = 0;
+    for (const u of users) {
+      const email = collapse(u.email).toLowerCase();
+      if (!email) continue;
+      const dup = await pool.query(
+        `SELECT 1 FROM jd_notifications WHERE recipient_email = $1 AND kind = 'lesson_visit_notice' AND payload->>'lessonReportRef' = $2 LIMIT 1`,
+        [email, lessonRef],
+      );
+      if (dup.rows.length) continue;
+      if (
+        await insertPulseNotice(pool, {
+          email,
+          title: 'Новый отчёт по уроку кафедры',
+          body: `${info.teacherName || 'Учитель'} · ${dateRu(info.date)} · ${info.className} · ${info.subject}. Отчёт в разделе «Отчёты по урокам кафедры».`,
+          href: LESSON_REPORT_SECTION_PATH,
+          payload: { lessonReportRef: lessonRef },
+        })
+      )
+        sent += 1;
+    }
+    return sent;
+  } catch (err) {
+    console.warn('lesson report notice failed', err instanceof Error ? err.message : err);
+    return 0;
+  }
+}
+
 module.exports = {
   createDeliveryService,
   problem,
   TEACHER_FEEDBACK_SENDING_ENABLED,
   TEACHER_FEEDBACK_SENDING_DISABLED_MESSAGE,
+  LEGACY_SENDING_CLOSED_MESSAGE,
+  LESSON_REPORT_KEY_PREFIX,
+  LESSON_REPORT_FORMATS,
+  DEFAULT_LESSON_REPORT_FORMAT,
+  LESSON_REPORT_SECTION_PATH,
+  lessonReportSending,
+  teacherDepartmentOn,
+  responseLessonInfo,
+  lessonReportFingerprint,
+  lessonReportSettings,
+  sanitizeTeacherLessonReport,
+  teacherAccountResolver,
+  readLessonReportsSection,
+  markLessonReportViewed,
+  sendLessonReport,
+  setLessonReportFormat,
+  readMyLessonReports,
+  openMyLessonReport,
+  lessonReportsMenuAccess,
+  notifyLessonReportLeaders,
 };

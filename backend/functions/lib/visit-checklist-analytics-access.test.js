@@ -137,7 +137,9 @@ test('PDF «Отчёт по уроку» и «Сводка по педагогу
 
 test('GET проекта отдаёт reportPdf, решение принимает сервер по сессии', () => {
   const src = require('node:fs').readFileSync(require('node:path').join(__dirname, '..', 'lesson-visit-projects.js'), 'utf8');
-  assert.match(src, /reportPdf: await reportPdfAccessFor\(pool, user, viaAdminKey, sessionUser, pid, row\.state_json\)/);
+  assert.match(src, /\.\.\.\(await reportPdfAccessFor\(pool, user, viaAdminKey, sessionUser, pid, row\.state_json\)\)/);
+  // «Сводка по педагогу · PDF» отдельным признаком: только трое из списка «Динамики».
+  assert.match(src, /teacherSummary: canDownloadTeacherSummary\(visitChecklistAnalyticsActor\(user, sessionUser\), viaAdminKey\)/);
   assert.match(src, /effectiveGrants\(pool, actor\.id, 'export', pid/);
   // Пока только список «Динамики» (тот же список, та же проверка).
   assert.match(src, /if \(!canViewVisitDynamics\(actor, viaAdminKey\)\) return \{ allowed: false, departments: \[\] \};/);
