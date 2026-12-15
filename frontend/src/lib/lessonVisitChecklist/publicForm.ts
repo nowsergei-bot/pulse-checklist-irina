@@ -101,6 +101,9 @@ const LEADERSHIP_DEPARTMENT_NAME = 'кафедра лидерства';
 /** Пункты формы 4.1, скрытые для учителей кафедры лидерства (лист «Исключения»). */
 export const LEADERSHIP_HIDDEN_QUESTION_CODES = ['5.4'];
 
+/** Поля регистрации, которых нет в онлайн-листе (15.12.2026: «№ урока»). */
+export const ONLINE_HIDDEN_GENERAL_FIELD_IDS = ['lesson_number'];
+
 /** Пометка в general ответа: чек-лист заполнен по онлайн-форме (правила pulse-100-online-2026-12). */
 export const ONLINE_CHECKLIST_FORM_MARK = 'online';
 
@@ -124,7 +127,9 @@ export function visibleLessonVisitChecklist(
   const online = usesOnlineChecklist(checklist, general);
   const base: LessonVisitChecklistConfig = {
     ...checklist,
-    generalFields: checklist.generalFields.filter((f) => f.onlyFor !== 'online' || online),
+    generalFields: checklist.generalFields.filter(
+      (f) => (f.onlyFor !== 'online' || online) && !(online && ONLINE_HIDDEN_GENERAL_FIELD_IDS.includes(f.id)),
+    ),
     sections: online ? checklist.onlineSections! : checklist.sections,
   };
   if (checklist.formVersion !== '4.1') return base;
@@ -173,7 +178,9 @@ export function generalForSubmit(
 ): Record<string, string> {
   if (checklist.kind === 'tutor') return { ...general };
   const online = usesOnlineChecklist(checklist, general);
-  const hidden = new Set(online ? [] : checklist.generalFields.filter((f) => f.onlyFor === 'online').map((f) => f.id));
+  const hidden = new Set(
+    online ? ONLINE_HIDDEN_GENERAL_FIELD_IDS : checklist.generalFields.filter((f) => f.onlyFor === 'online').map((f) => f.id),
+  );
   const out = Object.fromEntries(Object.entries(general).filter(([id]) => !hidden.has(id) && id !== 'checklist_form'));
   if (online) out.checklist_form = ONLINE_CHECKLIST_FORM_MARK;
   return out;

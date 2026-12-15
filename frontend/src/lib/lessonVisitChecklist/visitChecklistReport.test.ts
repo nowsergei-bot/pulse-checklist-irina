@@ -2262,3 +2262,14 @@ test("«Посещено учителей» только по очным; учи
   assert.ok(src.includes(">был онлайн-урок</small>"));
   assert.ok(src.includes("const resultGroups = teacherResultGroups(teachers);"));
 });
+
+test("онлайн-лист без поля «№ урока», в очном оно остаётся", () => {
+  const online = visibleLessonVisitChecklist(formAll, { visit_format: "онлайн (подключение к трансляции)" }, directory);
+  assert.ok(!online.generalFields.some((f) => f.id === "lesson_number"));
+  const record = visibleLessonVisitChecklist(formAll, { visit_format: "просмотр записи" }, directory);
+  assert.ok(!record.generalFields.some((f) => f.id === "lesson_number"));
+  const onsite = visibleLessonVisitChecklist(formAll, { visit_format: "очно" }, directory);
+  assert.ok(onsite.generalFields.some((f) => f.id === "lesson_number"));
+  assert.equal(generalForSubmit(formAll, { visit_format: "просмотр записи", lesson_number: "3" }).lesson_number, undefined);
+  assert.equal(generalForSubmit(formAll, { visit_format: "очно", lesson_number: "3" }).lesson_number, "3");
+});
