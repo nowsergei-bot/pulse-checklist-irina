@@ -46,6 +46,28 @@ const valuesText = (t: Task) => (t.zero_or_max ? `только 0 или ${t.max_
 
 const sameTitle = (t: Task) => norm(t.title) === norm(`${t.section} ${t.level_name || t.level}`);
 
+// Шапка блока в три короткие строки: «Пов.», «Task 3, 6-10», «из 5». Раздел уже написан над группой колонок,
+// поэтому из подписи он убирается; номер в бланке дописывается, если его там ещё нет.
+const LEVEL_SHORT: Record<string, string> = { basic: 'Баз.', advanced: 'Пов.', high: 'Выс.' };
+const levelShort = (t: Task) => LEVEL_SHORT[t.level] || `${String(t.level_name || t.level).slice(0, 3)}.`;
+function shortLabel(t: Task) {
+  let title = sameTitle(t) ? '' : t.title.trim();
+  for (const s of [t.section_label, t.section]) {
+    if (s && title.toLowerCase().startsWith(s.toLowerCase())) title = title.slice(s.length).replace(/^[\s,:·.\-]+/, '');
+  }
+  const blank = (t.blank_label || '').trim();
+  if (blank && !norm(title).includes(norm(blank))) title = title ? `${title}, ${blank}` : blank;
+  return title;
+}
+// Полная подпись при наведении: «Повышенный · Grammar Task 3, 6-10 · из 5».
+function fullLabel(t: Task) {
+  const title = sameTitle(t) ? t.section_label || t.section : t.title.trim();
+  const named = norm(title).startsWith(norm(t.section_label || t.section)) ? title : `${t.section_label || t.section} ${title}`;
+  const blank = t.blank_label && !norm(named).includes(norm(t.blank_label)) ? `, в бланке ${t.blank_label}` : '';
+  const focus = t.focus ? `: ${t.focus}` : '';
+  return `${t.level_name || t.level} · ${named}${blank}${focus} · из ${t.max_points}`;
+}
+
 // «у 1 ученика», «у 2 учеников», «у 21 ученика».
 const pupils = (n: number) => (n % 10 === 1 && n % 100 !== 11 ? 'ученика' : 'учеников');
 // «из 1 группы», «из 3 групп».
@@ -122,6 +144,39 @@ export default function SheetPage({ base, workId, groupId }: { base: string; wor
   const saving = useRef(false);
   const retry = useRef(0);
   const timer = useRef<number>();
+  // Полоса прокрутки над таблицей повторяет нижнюю: широкую таблицу можно листать вбок, не спускаясь к её концу.
+  const wrapRef = useRef<HTMLDivElement>(null);
+  const topRef = useRef<HTMLDivElement>(null);
+  const tableRef = useRef<HTMLTableElement>(null);
+  const syncing = useRef<'top' | 'wrap' | null>(null);
+  const [scrollWidth, setScrollWidth] = useState(0);
+  const [wide, setWide] = useState(false);
+  const hasTable = Boolean(sheet && (sheet.students.length || sheet.left_students.length));
+  useEffect(() => {
+    const wrap = wrapRef.current;
+    const table = tableRef.current;
+    if (!wrap || !table || typeof ResizeObserver === 'undefined') return undefined;
+    const measure = () => {
+      setScrollWidth(wrap.scrollWidth);
+      setWide(wrap.scrollWidth > wrap.clientWidth + 1);
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(wrap);
+    observer.observe(table);
+    return () => observer.disconnect();
+  }, [hasTable]);
+  const syncScroll = (from: 'top' | 'wrap') => {
+    const wrap = wrapRef.current;
+    const top = topRef.current;
+    if (!wrap || !top) return;
+    if (syncing.current && syncing.current !== from) { syncing.current = null; return; }
+    const source = from === 'top' ? top : wrap;
+    const target = from === 'top' ? wrap : top;
+    if (target.scrollLeft === source.scrollLeft) return;
+    syncing.current = from;
+    target.scrollLeft = source.scrollLeft;
+  };
 
   const flush = useCallback(async () => {
     window.clearTimeout(timer.current);
@@ -498,8 +553,12 @@ export default function SheetPage({ base, workId, groupId }: { base: string; wor
       ) : null}
 
       {!students.length && !left.length ? <p className="mon-note">В группе нет учеников</p> : (
-        <div className="mon-sheet__wrap">
-          <table className={`mon-table mon-sheet__table${compact ? ' mon-sheet__table--compact' : ''}`}>
+        <div className="mon-sheet__frame">
+        <div className="mon-sheet__topbar" ref={topRef} hidden={!wide} aria-hidden="true" onScroll={() => syncScroll('top')}>
+          <div style={{ width: `${scrollWidth}px` }} />
+        </div>
+        <div className="mon-sheet__wrap" ref={wrapRef} onScroll={() => syncScroll('wrap')}>
+          <table ref={tableRef} className={`mon-table mon-sheet__table${compact ? ' mon-sheet__table--compact' : ''}`}>
             <thead>
               <tr>
                 <th rowSpan={3} className="mon-sheet__name mon-sheet__corner">Ученик</th>
@@ -514,7 +573,7 @@ export default function SheetPage({ base, workId, groupId }: { base: string; wor
                 {parts.map(p => [
                   <th key={`a${p.id}`} rowSpan={2} className="mon-sheet__absent mon-sheet__part-start" title="Отсутствовал">Отс.</th>,
                   ...bySection(partTasks(p), compact).map((g, i) => (
-                    <th key={`${p.id}-${i}`} colSpan={g.tasks.length} className="mon-sheet__section">{g.section}</th>
+                    <th key={`${p.id}-${i}`} colSpan={g.tasks.length} className="mon-sheet__section" title={g.section}><span className="mon-sheet__fit">{g.section}</span></th>
                   )),
                 ])}
                 <th rowSpan={2} className="mon-num mon-sheet__res-start mon-sheet__res-head">Итого<span className="mon-sheet__max">из {work.max_points}</span></th>
@@ -523,14 +582,28 @@ export default function SheetPage({ base, workId, groupId }: { base: string; wor
               </tr>
               <tr>
                 {parts.map(p => partTasks(p).map(t => (
-                  <th key={t.id} className={`mon-sheet__task${sectionStart.has(t.id) ? ' is-sec-start' : ''}`} title={t.focus && t.section_label ? `${t.title}: ${t.focus}` : t.blank_label ? `${taskName(t)}, в бланке ${t.blank_label}` : t.title}>
-                    {compact ? null : <span className="mon-sheet__level">{t.level_name || t.level}</span>}
-                    {sameTitle(t) ? null : <span className={compact ? 'mon-sheet__task-num' : 'mon-sheet__task-title'}>{t.title}</span>}
-                    {t.blank_label ? <span className="mon-sheet__blank" title="Номер в бланке теста">{t.blank_label}</span> : null}
-                    {compact && t.max_points === 1 ? null : <span className="mon-sheet__max">из {t.max_points}</span>}
-                    {t.half ? <span className="mon-sheet__half">{compact ? '0,5' : 'шаг 0,5'}</span> : null}
-                    {t.zero_or_max ? <span className="mon-sheet__half">0 или {t.max_points}</span> : null}
-                  </th>
+                  compact ? (
+                    <th key={t.id} className={`mon-sheet__task${sectionStart.has(t.id) ? ' is-sec-start' : ''}`} title={t.blank_label ? `${taskName(t)}, в бланке ${t.blank_label}` : t.title}>
+                      {sameTitle(t) ? null : <span className="mon-sheet__task-num">{t.title}</span>}
+                      {t.blank_label ? <span className="mon-sheet__blank" title="Номер в бланке теста">{t.blank_label}</span> : null}
+                      {t.max_points === 1 ? null : <span className="mon-sheet__max">из {t.max_points}</span>}
+                      {t.half ? <span className="mon-sheet__half">0,5</span> : null}
+                      {t.zero_or_max ? <span className="mon-sheet__half">0 или {t.max_points}</span> : null}
+                    </th>
+                  ) : (
+                    <th key={t.id} className={`mon-sheet__task mon-sheet__task--block${sectionStart.has(t.id) ? ' is-sec-start' : ''}`} title={`${fullLabel(t)}. ${valuesText(t)[0].toUpperCase()}${valuesText(t).slice(1)}`}>
+                      <span className="mon-sheet__level">{levelShort(t)}</span>
+                      {shortLabel(t) ? (
+                        <span className="mon-sheet__task-title">
+                          {/* «Task 3, 6-10»: строка переносится только после запятой, номер «6-10» не разрывается. */}
+                          {shortLabel(t).split(', ').map((piece, i, all) => <span key={i}>{i ? ' ' : ''}<span className="mon-sheet__nowrap">{piece}{i < all.length - 1 ? ',' : ''}</span></span>)}
+                        </span>
+                      ) : null}
+                      <span className="mon-sheet__max">из {t.max_points}</span>
+                      {t.half ? <span className="mon-sheet__half">шаг 0,5</span> : null}
+                      {t.zero_or_max ? <span className="mon-sheet__half">0 или {t.max_points}</span> : null}
+                    </th>
+                  )
                 )))}
               </tr>
             </thead>
@@ -571,6 +644,7 @@ export default function SheetPage({ base, workId, groupId }: { base: string; wor
               </tfoot>
             ) : null}
           </table>
+        </div>
         </div>
       )}
       {editable ? <p className="mon-note">Баллы сохраняются сами. Enter и Tab переводят к следующей клетке, Shift+Tab назад, стрелки вверх и вниз к соседнему ученику. Пустое поле: балл не внесён.</p> : null}

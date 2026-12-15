@@ -697,7 +697,14 @@ a.mon-btn {
 
 /* Таблица баллов группы. Странице с таблицей нужно больше места. */
 .mon-page:has(.mon-sheet) {
+  width: 100%;
+  min-width: 0;
   max-width: 1320px;
+}
+/* Таблица не раздвигает страницу: всё, что шире окна, листается внутри рамки. */
+.mon-sheet {
+  min-width: 0;
+  max-width: 100%;
 }
 .mon-back {
   margin: 0 0 0.5rem;
@@ -781,6 +788,55 @@ a.mon-btn {
   border-radius: var(--radius-sm, 10px);
   background: #fff;
   scroll-padding: 8.5rem 0 3.5rem 12rem;
+  overscroll-behavior-x: contain;
+}
+/* Рамка по ширине таблицы, но не шире страницы. */
+.mon-sheet__frame {
+  width: fit-content;
+  max-width: 100%;
+}
+/* Полоса прокрутки сверху (повторяет нижнюю) и обе полосы видны всегда, не только при наведении. */
+.mon-sheet__topbar {
+  overflow-x: auto;
+  overflow-y: hidden;
+  width: 100%;
+  contain: inline-size;
+  margin-bottom: 0.25rem;
+}
+.mon-sheet__topbar > div {
+  height: 1px;
+}
+.mon-sheet__topbar[hidden] {
+  display: none;
+}
+.mon-sheet__topbar::-webkit-scrollbar,
+.mon-sheet__wrap::-webkit-scrollbar {
+  width: 12px;
+  height: 12px;
+}
+.mon-sheet__topbar::-webkit-scrollbar-track,
+.mon-sheet__wrap::-webkit-scrollbar-track {
+  background: #f3f0ec;
+  border-radius: 6px;
+}
+.mon-sheet__topbar::-webkit-scrollbar-thumb,
+.mon-sheet__wrap::-webkit-scrollbar-thumb {
+  background: rgba(26, 21, 18, 0.28);
+  border: 2px solid #f3f0ec;
+  border-radius: 6px;
+}
+.mon-sheet__topbar::-webkit-scrollbar-thumb:hover,
+.mon-sheet__wrap::-webkit-scrollbar-thumb:hover {
+  background: rgba(127, 10, 16, 0.45);
+}
+.mon-sheet__wrap::-webkit-scrollbar-corner {
+  background: #f3f0ec;
+}
+@supports not selector(::-webkit-scrollbar) {
+  .mon-sheet__topbar,
+  .mon-sheet__wrap {
+    scrollbar-color: rgba(26, 21, 18, 0.28) #f3f0ec;
+  }
 }
 .mon-sheet__table {
   border-collapse: separate;
@@ -810,8 +866,8 @@ a.mon-btn {
   position: sticky;
   left: 0;
   z-index: 1;
-  min-width: 7rem;
-  max-width: 9rem;
+  min-width: 9rem;
+  max-width: 12rem;
   padding-left: 0.6rem !important;
   border-right: 1px solid var(--mon-line);
   background: #fff;
@@ -885,6 +941,60 @@ a.mon-btn {
   font-size: 0.75rem;
   font-weight: 400;
   color: #8a8079;
+}
+/* Блоки (до 20 заданий): колонки одной узкой ширины, по размеру числа. Подпись переносится по строкам
+   и не раздвигает колонку; полный текст в подсказке. */
+.mon-sheet__task--block {
+  width: 3.4rem;
+  min-width: 3.4rem;
+  max-width: 3.4rem;
+  vertical-align: bottom;
+}
+.mon-sheet__task--block > span,
+.mon-sheet__fit {
+  width: 0;
+  min-width: 100%;
+  overflow-wrap: anywhere;
+}
+.mon-sheet__task--block .mon-sheet__level {
+  font-weight: 600;
+  font-size: 0.8rem;
+}
+.mon-sheet__task--block .mon-sheet__task-title {
+  white-space: normal;
+  font-size: 0.7rem;
+  line-height: 1.15;
+  color: #6f655e;
+}
+.mon-sheet__nowrap {
+  white-space: nowrap;
+}
+.mon-sheet__task--block .mon-sheet__task-title {
+  overflow-wrap: normal;
+}
+.mon-sheet__task--block .mon-sheet__max {
+  font-size: 0.8rem;
+}
+.mon-sheet__task--block .mon-sheet__half {
+  white-space: normal;
+  font-size: 0.66rem;
+  line-height: 1.15;
+}
+/* Название раздела над группой колонок: если группа узкая, обрезается многоточием, целиком в подсказке. */
+.mon-sheet__fit {
+  display: block;
+  overflow: hidden;
+  overflow-wrap: normal;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+/* В таблице по заданиям («Vocabulary, повышенный») подпись группы переносится на вторую строку. */
+.mon-sheet__table--compact .mon-sheet__fit {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.mon-sheet__table:not(.mon-sheet__table--compact) .mon-sheet__cell .mon-sheet__input {
+  width: 2.7rem;
 }
 /* Компактная таблица (40-50 заданий по 1 баллу): узкие клетки, номер задания крупнее, уровень в общей шапке. */
 .mon-sheet__table--compact .mon-sheet__task {
