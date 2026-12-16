@@ -168,6 +168,28 @@ export const openMyLessonReport = (reportId: string) =>
   });
 
 /**
+ * Отчёты по урокам для учителя и доступ к разделу кафедры: те же данные /me, что и у карточек
+ * (запрос здесь, чтобы не менять общий api/visitChecklist.ts).
+ */
+export async function getMyLessonReports(): Promise<{ lessonReports: MyLessonReport[]; lessonReportsAccess: { allowed: boolean; all: boolean } }> {
+  const res = await apiFetch(`${API_BASE}/api/visit-checklist-dashboard/me`, { headers: adminHeaders() });
+  const data = await parseJson<{
+    lesson_reports?: MyLessonReport[];
+    lesson_reports_access?: { allowed?: boolean; all?: boolean };
+    error?: string;
+    message?: string;
+  }>(res);
+  if (!res.ok) throw new Error(apiErrText(data, res.statusText));
+  return {
+    lessonReports: Array.isArray(data.lesson_reports) ? data.lesson_reports : [],
+    lessonReportsAccess: {
+      allowed: data.lesson_reports_access?.allowed === true,
+      all: data.lesson_reports_access?.all === true,
+    },
+  };
+}
+
+/**
  * Меню кабинета строится без запросов: раз за сессию страница чек-листа узнаёт у сервера,
  * открыт ли раздел «Отчёты по урокам кафедры», и запоминает ответ для пункта меню.
  */
@@ -176,9 +198,8 @@ export async function refreshLessonReportsMenuOnce(): Promise<void> {
   try {
     if (typeof sessionStorage === 'undefined' || sessionStorage.getItem(flag)) return;
     sessionStorage.setItem(flag, '1');
-    const { getVisitChecklistDashboardMe } = await import('./visitChecklist');
     const { cacheLessonReportsMenu } = await import('../lib/visitChecklistNav');
-    const me = await getVisitChecklistDashboardMe();
+    const me = await getMyLessonReports();
     cacheLessonReportsMenu({ allowed: me.lessonReportsAccess.allowed });
   } catch {
     /* меню без пункта, раздел по-прежнему открывается по ссылке из уведомления */

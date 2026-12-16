@@ -1,15 +1,9 @@
 import { jdPreviewHeaders } from '../lib/jobDescriptions/preview';
 
-import type { MyLessonReport } from './visitReportDelivery';
 import { API_BASE, apiFetch, adminHeaders, parseJson, apiErrText, clientAppBase } from './http';
 
 /** Доступ к PDF отчётам для администрации (решает сервер): departments = null, если все кафедры. */
-export type VisitReportPdfAccess = {
-  allowed: boolean;
-  departments: string[] | null;
-  /** «Сводка по педагогу · PDF»: только трое из списка «Динамики» (ТЗ 15.12.2026). */
-  teacherSummary?: boolean;
-};
+export type VisitReportPdfAccess = { allowed: boolean; departments: string[] | null };
 
 export type LessonVisitProjectRow = {
   id: number;
@@ -77,7 +71,7 @@ export async function getLessonVisitProject(
     viewerId?: number | null;
     canEditResponses?: boolean;
     canViewDynamics?: boolean;
-    reportPdf?: { allowed?: boolean; departments?: unknown; teacherSummary?: boolean };
+    reportPdf?: { allowed?: boolean; departments?: unknown };
     error?: string;
     message?: string;
   }>(res);
@@ -92,7 +86,6 @@ export async function getLessonVisitProject(
     canViewDynamics: data.canViewDynamics === true,
     reportPdf: {
       allowed: data.reportPdf?.allowed === true,
-      teacherSummary: data.reportPdf?.teacherSummary === true,
       departments: Array.isArray(data.reportPdf?.departments)
         ? (data.reportPdf!.departments as unknown[]).map(String)
         : data.reportPdf?.allowed === true
@@ -589,30 +582,11 @@ export type VisitChecklistPublishedMine = {
   };
 };
 
-export async function getVisitChecklistDashboardMe(): Promise<{
-  cards: VisitChecklistPublishedMine[];
-  /** Отчёты по урокам, отправленные этому учителю (ТЗ 15.12.2026). */
-  lessonReports: MyLessonReport[];
-  /** Открыт ли раздел «Отчёты по урокам кафедры» (для меню). */
-  lessonReportsAccess: { allowed: boolean; all: boolean };
-}> {
+export async function getVisitChecklistDashboardMe(): Promise<{ cards: VisitChecklistPublishedMine[] }> {
   const res = await apiFetch(`${API_BASE}/api/visit-checklist-dashboard/me`, { headers: adminHeaders() });
-  const data = await parseJson<{
-    cards?: VisitChecklistPublishedMine[];
-    lesson_reports?: MyLessonReport[];
-    lesson_reports_access?: { allowed?: boolean; all?: boolean };
-    error?: string;
-    message?: string;
-  }>(res);
+  const data = await parseJson<{ cards?: VisitChecklistPublishedMine[]; error?: string; message?: string }>(res);
   if (!res.ok) throw new Error(apiErrText(data, res.statusText));
-  return {
-    cards: data.cards ?? [],
-    lessonReports: Array.isArray(data.lesson_reports) ? data.lesson_reports : [],
-    lessonReportsAccess: {
-      allowed: data.lesson_reports_access?.allowed === true,
-      all: data.lesson_reports_access?.all === true,
-    },
-  };
+  return { cards: data.cards ?? [] };
 }
 
 export function lessonVisitFormPublicUrl(formToken: string): string {

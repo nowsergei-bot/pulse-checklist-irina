@@ -41,7 +41,7 @@ import { VisitChecklistTeacherCharts } from './VisitChecklistCloudCharts';
 import './visitChecklistCloud.css';
 import VisitReportInbox from '../../components/visitReportDelivery/VisitReportInbox';
 import { DepartmentLessonReports } from '../../components/visitReportDelivery/VisitReportSend';
-import type { MyLessonReport } from '../../api/visitReportDelivery';
+import { getMyLessonReports, type MyLessonReport } from '../../api/visitReportDelivery';
 import { cacheLessonReportsMenu, LESSON_REPORTS_NAV_TITLE, LESSON_REPORTS_SECTION_QUERY } from '../../lib/visitChecklistNav';
 
 function pct(ratio: number | null | undefined): string {
@@ -89,12 +89,20 @@ function TeacherFeedbackPage() {
       .then((data) => {
         if (cancelled) return;
         setCards(data.cards);
+      })
+      .catch((e) => {
+        if (!cancelled) setErr(e instanceof Error ? e.message : 'Не удалось загрузить карточку');
+      });
+    // Отчёты по урокам и доступ к разделу кафедры (тот же ответ /me, свой разбор в api/visitReportDelivery).
+    void getMyLessonReports()
+      .then((data) => {
+        if (cancelled) return;
         setLessonReports(data.lessonReports);
         // Пункт меню «Отчёты по урокам кафедры»: доступ решает сервер.
         cacheLessonReportsMenu({ allowed: data.lessonReportsAccess.allowed });
       })
-      .catch((e) => {
-        if (!cancelled) setErr(e instanceof Error ? e.message : 'Не удалось загрузить карточку');
+      .catch(() => {
+        if (!cancelled) setLessonReports([]);
       });
     return () => {
       cancelled = true;

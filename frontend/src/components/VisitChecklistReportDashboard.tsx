@@ -2586,7 +2586,8 @@ export default function VisitChecklistReportDashboard({
     reportPdfAllowedFor(reportPdf, directory, departmentName);
   /** «Сводка по педагогу · PDF»: только трое из списка (сервер, ТЗ 15.12.2026); руководители и замы не видят. */
   const teacherSummaryAllowed = (departmentName: string) =>
-    reportPdf?.teacherSummary === true && reportPdfAllowed(departmentName);
+    // «Сводка по педагогу · PDF» только трём из списка «Динамики» (сервер проверяет тот же список).
+    canViewDynamics && reportPdfAllowed(departmentName);
   const pdfLesson = selectedLesson
     ? lessons.find((l) => (l.observations || [l]).some((o) => o.id === selectedLesson.id)) ||
       (selectedLesson.self ? undefined : lessons[0])
