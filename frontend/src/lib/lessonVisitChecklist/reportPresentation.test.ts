@@ -74,6 +74,7 @@ import {
   reviewMentionsObserver,
   teacherReportConfirmText,
   observerAlias,
+  lessonReportMatches,
 } from "./reportPresentation.ts";
 // Форма до 4.1 (действовала до 08.11.2026): старые чек-листы и их баллы.
 const seed = JSON.parse(
@@ -1329,4 +1330,21 @@ test("статусы раздела: Новый, Просмотрен, Отпр�
 test("окно подтверждения называет формат", () => {
   assert.match(teacherReportConfirmText("no_scores"), /без баллов и без имён наблюдателей/);
   assert.match(teacherReportConfirmText("with_scores"), /с баллами, без имён наблюдателей/);
+});
+
+test("фильтры раздела кафедры: период по дате урока и фамилия учителя или наблюдателя", () => {
+  const lesson = {
+    date: "2026-12-14",
+    teacher: "Учитель Условный Первый",
+    visitor: "Наблюдатель Условный Альфа",
+    observations: [{ visitor: "Наблюдатель Условный Альфа" }, { visitor: "Наблюдатель Условный Бёта" }],
+  } as never;
+  assert.equal(lessonReportMatches(lesson, {}), true);
+  assert.equal(lessonReportMatches(lesson, { from: "2026-12-14", to: "2026-12-14" }), true);
+  assert.equal(lessonReportMatches(lesson, { from: "2026-12-15" }), false);
+  assert.equal(lessonReportMatches(lesson, { to: "2026-12-13" }), false);
+  assert.equal(lessonReportMatches(lesson, { name: "учитель" }), true);
+  assert.equal(lessonReportMatches(lesson, { name: "бета" }), true); // ё = е, второй наблюдатель
+  assert.equal(lessonReportMatches(lesson, { name: "гамма" }), false);
+  assert.equal(lessonReportMatches(lesson, { name: "альфа", from: "2026-12-20" }), false);
 });

@@ -190,18 +190,25 @@ export async function getMyLessonReports(): Promise<{ lessonReports: MyLessonRep
 }
 
 /**
- * Меню кабинета строится без запросов: раз за сессию страница чек-листа узнаёт у сервера,
- * открыт ли раздел «Отчёты по урокам кафедры», и запоминает ответ для пункта меню.
+ * Меню кабинета строится без запросов: страницы чек-листа (форма, «Моя обратная связь», аналитика)
+ * спрашивают сервер, открыт ли раздел «Отчёты по урокам кафедры», и запоминают ответ для пункта меню.
+ * Повторная проверка не чаще раза в 10 минут, поэтому новый доступ (или выпуск) подхватывается без выхода из кабинета.
  */
-export async function refreshLessonReportsMenuOnce(): Promise<void> {
-  const flag = 'pulse.lessonReportsMenuChecked';
-  try {
-    if (typeof sessionStorage === 'undefined' || sessionStorage.getItem(flag)) return;
-    sessionStorage.setItem(flag, '1');
-    const { cacheLessonReportsMenu } = await import('../lib/visitChecklistNav');
-    const me = await getMyLessonReports();
-    cacheLessonReportsMenu({ allowed: me.lessonReportsAccess.allowed });
-  } catch {
-    /* меню без пункта, раздел по-прежнему открывается по ссылке из уведомления */
-  }
+const LESSON_REPORTS_MENU_RECHECK_MS = 10 * 60 * 1000;
+let lessonReportsMenuCheck: Promise<void> | null = null;
+export function refreshLessonReportsMenu(force = false): Promise<void> {
+  if (lessonReportsMenuCheck) return lessonReportsMenuCheck;
+  lessonReportsMenuCheck = (async () => {
+    try {
+      const { readLessonReportsMenu, cacheLessonReportsMenu } = await import('../lib/visitChecklistNav');
+      if (!force && Date.now() - readLessonReportsMenu().checkedAt < LESSON_REPORTS_MENU_RECHECK_MS) return;
+      const me = await getMyLessonReports();
+      cacheLessonReportsMenu({ allowed: me.lessonReportsAccess.allowed });
+    } catch {
+      /* сеть или сервер: пункт меню остаётся как был, раздел по-прежнему открывается по ссылке */
+    } finally {
+      lessonReportsMenuCheck = null;
+    }
+  })();
+  return lessonReportsMenuCheck;
 }

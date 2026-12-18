@@ -2750,6 +2750,20 @@ export function lessonReportStatus(
   if (last.fingerprint !== fingerprint) return "Есть обновление";
   return last.opened_at ? "Открыт учителем" : "Отправлен";
 }
+/** Фильтры раздела: период по дате урока (включительно) и фамилия учителя или наблюдателя (часть слова, без учёта регистра и ё). */
+export function lessonReportMatches(
+  lesson: Pick<ReportVisit, "date" | "teacher" | "visitor" | "observations">,
+  f: { from?: string; to?: string; name?: string },
+): boolean {
+  const date = String(lesson.date || "").slice(0, 10);
+  if (f.from && date < f.from) return false;
+  if (f.to && date > f.to) return false;
+  const norm = (s: string) => s.toLocaleLowerCase("ru").replace(/ё/g, "е").trim();
+  const q = norm(f.name || "");
+  if (!q) return true;
+  const people = [lesson.teacher, ...(lesson.observations?.length ? lesson.observations : [lesson]).map((o) => o.visitor)];
+  return people.some((p) => norm(String(p || "")).includes(q));
+}
 /** Текст окна подтверждения отправки по текущему формату. */
 export function teacherReportConfirmText(format: TeacherReportFormat): string {
   return format === "with_scores"

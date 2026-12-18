@@ -15,6 +15,9 @@ import {
   isVisitChecklistNavItemCurrent,
   isVisitChecklistNavPath,
   visitChecklistNavItems,
+  cacheLessonReportsMenu,
+  readLessonReportsMenu,
+  LESSON_REPORTS_SECTION_PATH,
 } from './visitChecklistNav.ts';
 
 describe('visit checklist cabinet menu branch', () => {
@@ -114,5 +117,28 @@ describe('visit checklist cabinet menu branch', () => {
     assert.match(hub, /<Link className="lf-hub-btn lf-hub-btn--observer"/);
     assert.doesNotMatch(hub, /lessonVisitPublicFormPath/);
     assert.doesNotMatch(hub, /target="_blank"/);
+  });
+});
+
+describe('«Отчёты по урокам кафедры» в меню', () => {
+  it('пункт по сохранённому ответу сервера, между входами (localStorage), отказ тоже запоминается', () => {
+    const data = new Map<string, string>();
+    (globalThis as { localStorage?: unknown }).localStorage = {
+      getItem: (k: string) => data.get(k) ?? null,
+      setItem: (k: string, v: string) => void data.set(k, v),
+      removeItem: (k: string) => void data.delete(k),
+    };
+    try {
+      assert.equal(visitChecklistNavItems().some((i) => i.to === LESSON_REPORTS_SECTION_PATH), false);
+      cacheLessonReportsMenu({ allowed: true, newCount: 2 });
+      const item = visitChecklistNavItems().find((i) => i.to === LESSON_REPORTS_SECTION_PATH);
+      assert.equal(item?.title, 'Отчёты по урокам кафедры (2)');
+      assert.ok(readLessonReportsMenu().checkedAt > 0);
+      cacheLessonReportsMenu({ allowed: false });
+      assert.equal(visitChecklistNavItems().some((i) => i.to === LESSON_REPORTS_SECTION_PATH), false);
+      assert.ok(readLessonReportsMenu().checkedAt > 0);
+    } finally {
+      delete (globalThis as { localStorage?: unknown }).localStorage;
+    }
   });
 });

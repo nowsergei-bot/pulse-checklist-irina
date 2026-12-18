@@ -1245,6 +1245,8 @@
 .vlr-inbox__title { margin: 0 0 0.75rem; font-size: 1.15rem; }
 .vlr-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 0.75rem 1.25rem; margin-bottom: 0.75rem; }
 .vlr-toolbar select { margin-left: 0.35rem; }
+.vlr-toolbar input[type="date"], .vlr-toolbar input[type="search"] { margin-left: 0.35rem; padding: 0.3rem 0.45rem; border: 1px solid #c9c9c9; border-radius: 8px; font: inherit; }
+.vlr-toolbar input[type="search"] { min-width: 15rem; }
 .vlr-scroll { overflow-x: auto; }
 .vlr-table { width: 100%; border-collapse: collapse; font-size: 0.92rem; }
 .vlr-table th { text-align: left; font-weight: 500; color: #595959; padding: 0.4rem 0.5rem; border-bottom: 1.5px solid #e3c9ce; }

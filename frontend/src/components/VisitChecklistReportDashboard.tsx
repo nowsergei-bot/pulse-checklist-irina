@@ -138,7 +138,7 @@ import {
   lessonReportStatus,
   teacherReportFormatLabel,
 } from "../lib/lessonVisitChecklist/reportPresentation";
-import { getLessonReportsSection, type LessonReportsSection } from "../api/visitReportDelivery";
+import { getLessonReportsSection, refreshLessonReportsMenu, type LessonReportsSection } from "../api/visitReportDelivery";
 import {
   VCD_PDF_HIDE_CLASS,
   downloadLessonReportPdf,
@@ -2095,6 +2095,10 @@ export default function VisitChecklistReportDashboard({
   tutorData,
 }: Props) {
   const [editingId, setEditingId] = useState<number | null>(null);
+  // Пункт меню «Отчёты по урокам кафедры»: аналитика тоже проверяет доступ (раньше только форма и «Моя обратная связь»).
+  useEffect(() => {
+    void refreshLessonReportsMenu();
+  }, []);
   const responseById = useMemo(() => new Map(responses.map((r) => [r.id, r])), [responses]);
   // Охват, «Кто не посещён» и отчёты считаем по справочнику формы, а не по снимку проекта в базе.
   const directory = useMemo(() => withSeedRoster(sourceDirectory), [sourceDirectory]);

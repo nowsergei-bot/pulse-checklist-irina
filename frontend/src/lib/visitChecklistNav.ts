@@ -44,35 +44,44 @@ export const ONSITE_CHECKLIST_NAV_TITLE = 'Чек-лист очного урок
  * «Отчёты по урокам кафедры» (ТЗ 15.12.2026): своих адресов у кабинета нет, раздел открывается
  * на странице «Моя обратная связь» с ?section=department. Пункт меню видят те, кому сервер открыл раздел
  * (руководители кафедр и трое из списка); меню строится без запросов, поэтому доступ и число новых
- * уроков запоминаются в sessionStorage, когда страницы чек-листа получают ответ сервера.
+ * уроков запоминаются в браузере (localStorage, между входами), когда страницы чек-листа получают ответ сервера.
  */
 export const LESSON_REPORTS_SECTION_QUERY = 'department';
 export const LESSON_REPORTS_SECTION_PATH = `${VISIT_CHECKLIST_ME_PATH}?section=${LESSON_REPORTS_SECTION_QUERY}`;
 export const LESSON_REPORTS_NAV_TITLE = 'Отчёты по урокам кафедры';
 const LESSON_REPORTS_MENU_KEY = 'pulse.lessonReportsMenu';
 
-export type LessonReportsMenu = { allowed: boolean; newCount: number };
-export function readLessonReportsMenu(): LessonReportsMenu {
+export type LessonReportsMenu = { allowed: boolean; newCount: number; checkedAt: number };
+/** localStorage: пункт виден сразу при следующем входе, а не только после страницы чек-листа. */
+function menuStore(): Storage | null {
   try {
-    const raw = typeof sessionStorage !== 'undefined' ? sessionStorage.getItem(LESSON_REPORTS_MENU_KEY) : null;
-    const parsed = raw ? (JSON.parse(raw) as Partial<LessonReportsMenu>) : null;
-    return { allowed: parsed?.allowed === true, newCount: Math.max(0, Number(parsed?.newCount) || 0) };
+    return typeof localStorage !== 'undefined' ? localStorage : null;
   } catch {
-    return { allowed: false, newCount: 0 };
+    return null;
   }
 }
-/** Запоминает доступ к разделу; newCount не передан: прежнее число новых сохраняется. */
+export function readLessonReportsMenu(): LessonReportsMenu {
+  try {
+    const raw = menuStore()?.getItem(LESSON_REPORTS_MENU_KEY) ?? null;
+    const parsed = raw ? (JSON.parse(raw) as Partial<LessonReportsMenu>) : null;
+    return {
+      allowed: parsed?.allowed === true,
+      newCount: Math.max(0, Number(parsed?.newCount) || 0),
+      checkedAt: Number(parsed?.checkedAt) || 0,
+    };
+  } catch {
+    return { allowed: false, newCount: 0, checkedAt: 0 };
+  }
+}
+/** Запоминает ответ сервера (и отказ тоже, с временем проверки); newCount не передан: прежнее число новых сохраняется. */
 export function cacheLessonReportsMenu(next: { allowed: boolean; newCount?: number }): void {
   try {
-    if (typeof sessionStorage === 'undefined') return;
-    if (!next.allowed) {
-      sessionStorage.removeItem(LESSON_REPORTS_MENU_KEY);
-      return;
-    }
-    const newCount = next.newCount ?? readLessonReportsMenu().newCount;
-    sessionStorage.setItem(LESSON_REPORTS_MENU_KEY, JSON.stringify({ allowed: true, newCount }));
+    const store = menuStore();
+    if (!store) return;
+    const newCount = next.allowed ? next.newCount ?? readLessonReportsMenu().newCount : 0;
+    store.setItem(LESSON_REPORTS_MENU_KEY, JSON.stringify({ allowed: next.allowed, newCount, checkedAt: Date.now() }));
   } catch {
-    /* sessionStorage недоступен: пункт появится после открытия раздела по ссылке */
+    /* хранилище недоступно: пункт появится после открытия раздела по ссылке */
   }
 }
 /** «Отчёты по урокам кафедры (3)»: в скобках число новых уроков. */

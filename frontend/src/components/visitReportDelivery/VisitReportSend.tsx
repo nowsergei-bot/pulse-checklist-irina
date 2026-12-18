@@ -20,6 +20,7 @@ import {
   lessonReportIds,
   lessonReportKey,
   lessonReportStatus,
+  lessonReportMatches,
   levelLower,
   reviewMentionsObserver,
   shortName,
@@ -123,7 +124,16 @@ export function DepartmentLessonReports() {
   const department = params.get('department') || '';
   const status = params.get('status') || '';
   const departments = useMemo(() => [...new Set(rows.map((r) => r.lesson.department))].sort((a, b) => a.localeCompare(b, 'ru')), [rows]);
-  const visible = rows.filter((r) => (!department || r.lesson.department === department) && (!status || r.status === status));
+  const from = params.get('from') || '';
+  const to = params.get('to') || '';
+  const name = params.get('name') || '';
+  const filtered = Boolean(department || status || from || to || name);
+  const visible = rows.filter(
+    (r) =>
+      (!department || r.lesson.department === department) &&
+      (!status || r.status === status) &&
+      lessonReportMatches(r.lesson, { from, to, name }),
+  );
   const openKey = params.get('lesson');
   const open = openKey ? rows.find((r) => r.key === openKey) || null : null;
   const update = (patch: Record<string, string | null>) => {
@@ -183,6 +193,26 @@ export function DepartmentLessonReports() {
               ))}
             </select>
           </label>
+          <label>
+            С <input type="date" value={from} max={to || undefined} onChange={(e) => update({ from: e.target.value || null })} />
+          </label>
+          <label>
+            по <input type="date" value={to} min={from || undefined} onChange={(e) => update({ to: e.target.value || null })} />
+          </label>
+          <label>
+            Фамилия{' '}
+            <input
+              type="search"
+              value={name}
+              placeholder="учителя или наблюдателя"
+              onChange={(e) => update({ name: e.target.value || null })}
+            />
+          </label>
+          {filtered ? (
+            <button type="button" className="btn btn-sm" onClick={() => update({ department: null, status: null, from: null, to: null, name: null })}>
+              Сбросить
+            </button>
+          ) : null}
           <span className="vlr-muted">
             Уроков: {visible.length}
             {newCount ? ` · новых: ${newCount}` : ''}
@@ -228,7 +258,7 @@ export function DepartmentLessonReports() {
             </table>
           </div>
         ) : (
-          <p className="muted">Уроков с полным итогом пока нет.</p>
+          <p className="muted">{rows.length && filtered ? 'По этим фильтрам уроков нет.' : 'Уроков с полным итогом пока нет.'}</p>
         )}
       </section>
     </div>
