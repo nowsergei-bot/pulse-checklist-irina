@@ -100,6 +100,8 @@ export type LessonReportsSection = {
   /** id учителя справочника → есть ли у него учётная запись в Пульсе. */
   linkedTeachers: Record<string, boolean>;
   lessons: Record<string, { viewed_by_me: string | null; deliveries: LessonReportDelivery[] }>;
+  /** Наблюдения учителей своих кафедр на уроках любых кафедр (лист «Посещения коллег»). */
+  observerVisits?: { teacherId: string; date: string }[];
 };
 export type MyLessonReport = {
   id: string;
@@ -134,7 +136,11 @@ async function lessonReportsCall<T>(url: string, body?: unknown): Promise<T> {
   return payload;
 }
 
-export const getLessonReportsSection = () => lessonReportsCall<LessonReportsSection>(LESSON_REPORTS_URL);
+/** Раздел целиком или одна кафедра (department = id кафедры справочника) для «Скачать Excel кафедры за период». */
+export const getLessonReportsSection = (department?: string) =>
+  lessonReportsCall<LessonReportsSection>(
+    department ? `${LESSON_REPORTS_URL}?department=${encodeURIComponent(department)}` : LESSON_REPORTS_URL,
+  );
 export const markLessonReportViewed = (lessonKey: string, responseIds: number[]) =>
   lessonReportsCall<{ ok: boolean; viewed_at: string }>(LESSON_REPORTS_URL, { action: 'viewed', lesson_key: lessonKey, response_ids: responseIds });
 export const sendLessonReport = (body: {

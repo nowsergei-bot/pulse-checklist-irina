@@ -68,7 +68,7 @@ async function resolveProjectId(pool, raw) {
 
 /**
  * «Отчёты по урокам кафедры» и «Моя обратная связь» (ТЗ 15.12.2026) без новых маршрутов:
- * GET  /api/visit-checklist-dashboard/teachers/__lesson_reports__  раздел руководителя;
+ * GET  /api/visit-checklist-dashboard/teachers/__lesson_reports__  раздел руководителя (?department=<id>: одна кафедра для Excel);
  * PATCH /api/visit-checklist-dashboard/teachers/__lesson_reports__ { action: viewed | send | set_format };
  * PATCH /api/visit-checklist-dashboard/teachers/__my_lesson_reports__ { action: opened, report_id } учитель открыл отчёт;
  * GET  /api/visit-checklist-dashboard/me  дополнительно отдаёт lesson_reports (свои отчёты) и lesson_reports_access.
@@ -102,7 +102,7 @@ async function handleLessonReports(pool, user, viaAdminKey, sessionUser, event, 
       return json(200, await delivery.readLessonReportsSection(pool, actor, viaAdminKey, {
         normalizeDraft: projects.normalizeDraft,
         listResponseRows: projects.listResponseRows,
-      }));
+      }, { department: parseQuery(event).department }));
     }
     const body = parseBody(event) || {};
     if (body.action === 'viewed') return json(200, await delivery.markLessonReportViewed(pool, actor, viaAdminKey, body));

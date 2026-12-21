@@ -512,16 +512,24 @@ const dateRu = (iso) => (iso ? iso.split('-').reverse().join('.') : '');
  * GET раздела: справочник, форма, чек-листы своих кафедр (наши трое: все), статусы уроков и формат.
  * deps: { normalizeDraft, listResponseRows } из lesson-visit-projects (без кругового require).
  */
-async function readLessonReportsSection(pool, actor, viaAdminKey, deps) {
+async function readLessonReportsSection(pool, actor, viaAdminKey, deps, opts = {}) {
   const { project, access } = await lessonReportContext(pool, actor, viaAdminKey);
   if (!access.allowed) throw problem(403, 'Раздел доступен руководителям кафедр');
-  const { lessonReportsAllowDepartment } = require('./visit-checklist-analytics-access');
+  const { lessonReportsAllowDepartment: allowDepartment } = require('./visit-checklist-analytics-access');
+  // «Скачать Excel кафедры за период» (ТЗ 21.12.2026): одна кафедра; чужая кафедра руководителю закрыта (403).
+  const only = collapse(opts.department);
+  if (only && !allowDepartment(access, only)) throw problem(403, 'Эта кафедра вам недоступна');
+  const lessonReportsAllowDepartment = (a, id) => allowDepartment(a, id) && (!only || String(id) === only);
   const draft = deps.normalizeDraft(project);
   const directory = draft.directory;
   const rows = await deps.listResponseRows(pool, project.id);
+  // Для Excel кафедры учитель, переведённый на эту кафедру, идёт со всеми уроками (как в «Сводке» аналитики).
+  const currentDepartment = new Map((directory.teachers || []).map((t) => [String(t.id), String(t.departmentId || '')]));
   const responses = rows.filter((r) => {
     const info = responseLessonInfo(r.general, directory);
-    return !info.self && lessonReportsAllowDepartment(access, info.departmentId);
+    if (info.self) return false;
+    if (only && currentDepartment.get(info.teacherId) === only) return allowDepartment(access, only);
+    return lessonReportsAllowDepartment(access, info.departmentId);
   });
   const resolve = await teacherAccountResolver(pool);
   const teacherIds = new Set(responses.map((r) => responseLessonInfo(r.general, directory).teacherId).filter(Boolean));
@@ -539,9 +547,22 @@ async function readLessonReportsSection(pool, actor, viaAdminKey, deps) {
       deliveries: (payload.deliveries || []).map(deliveryMeta),
     };
   }
+  // Лист «Посещения коллег»: где учителя своих кафедр были наблюдателями (уроки любых кафедр), только номер учителя и дата.
+  const ownTeacherIds = new Map();
+  for (const t of directory.teachers || []) {
+    const dept = String(t.departmentId || '');
+    if (only ? dept === only : allowDepartment(access, dept)) ownTeacherIds.set(personKey(t.name), String(t.id));
+  }
+  const observerVisits = [];
+  for (const r of rows) {
+    const info = responseLessonInfo(r.general, directory);
+    const id = !info.self && info.observer ? ownTeacherIds.get(personKey(info.observer)) : null;
+    if (id && id !== info.teacherId) observerVisits.push({ teacherId: id, date: info.date });
+  }
   const settings = lessonReportSettings(project.state_json);
   return {
     project_id: Number(project.id),
+    observerVisits,
     access: { all: access.all, departments: access.departments, canSend: access.canSend, canSetFormat: access.canSetFormat },
     sendingEnabled: lessonReportSending.enabled === true,
     format: settings.format,

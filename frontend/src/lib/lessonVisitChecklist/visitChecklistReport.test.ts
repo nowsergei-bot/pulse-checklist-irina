@@ -2273,3 +2273,214 @@ test("онлайн-лист без поля «№ урока», в очном о
   assert.equal(generalForSubmit(formAll, { visit_format: "просмотр записи", lesson_number: "3" }).lesson_number, undefined);
   assert.equal(generalForSubmit(formAll, { visit_format: "очно", lesson_number: "3" }).lesson_number, "3");
 });
+
+/* ───── Excel «Отчёт кафедры за период» (ТЗ 21.12.2026), условные данные ───── */
+import {
+  departmentExportPeriod,
+  departmentExportPresets,
+  departmentPeriodWorkbook,
+  departmentWorkbookFileName,
+  attentionTeachers as attention21,
+  schoolAverage as average21,
+  selectReportRows as select21,
+  visitCoverage as coverage21,
+  offlineCoverageTeachers as offline21,
+  reportFormatFor as format21,
+  type XlsxCell,
+} from "./reportPresentation.ts";
+import { readWorkbookSheets, styledXlsxBuffer } from "../excelWorkbook.ts";
+import ExcelJS from "exceljs";
+
+const dir21: LessonVisitDirectory = {
+  departments: [
+    { id: "d", name: "Кафедра математики" },
+    { id: "e", name: "Кафедра истории" },
+    { id: "dept_admin", name: "Администрация" },
+  ],
+  teachers: [
+    { id: "a", name: "Учитель Первый Тестович", departmentId: "d" },
+    { id: "b", name: "Учитель Второй Тестович", departmentId: "d" },
+    { id: "c", name: "Учитель Онлайн Тестович", departmentId: "d" },
+    { id: "f", name: "Учитель Историк Тестович", departmentId: "e" },
+    { id: "z", name: "Сотрудник Администрации Тестович", departmentId: "dept_admin" },
+  ],
+  retiredTeachers: [{ id: "r", name: "Учитель Выбывший Тестович", departmentId: "d" }],
+};
+const visit21 = (
+  id: number,
+  teacher: string,
+  date: string,
+  visitor: string,
+  extra: Record<string, string> = {},
+  over: Record<string, string> = {},
+): LessonVisitResponseRow => ({
+  id,
+  created_at: date,
+  general: { teacher_id: teacher, visit_date: date, visit_format: "очно", subject: "Алгебра", class_name: "8А", visitor_name: visitor, ...extra },
+  answers: maxAnswersV41(over),
+});
+const rows21: LessonVisitResponseRow[] = [
+  visit21(1, "a", "2026-12-08", "Наблюдатель Один Тестович"),
+  visit21(2, "a", "2026-12-08", "Наблюдатель Два Тестович", {}, { "12.1": "средний" }),
+  visit21(3, "a", "2026-12-08", "Учитель Первый Тестович", { visit_format: "Самоанализ" }),
+  visit21(4, "b", "2026-11-20", "Наблюдатель Один Тестович", { class_name: "9Б" }),
+  visit21(5, "b", "2026-09-10", "Наблюдатель Один Тестович"),
+  { ...onlineResponse(6, "онлайн (подключение к трансляции)"), general: { ...onlineResponse(6, "x").general, teacher_id: "c", visit_format: "онлайн (подключение к трансляции)" } },
+  visit21(7, "f", "2026-12-01", "Наблюдатель Один Тестович"),
+  visit21(8, "r", "2026-12-02", "Наблюдатель Один Тестович", { teacher_id: "", teacher_name: "Учитель Выбывший Тестович" }),
+];
+const report21 = buildLessonReport(rows21, formAll, dir21, at12);
+const book21 = (from = "2026-11-09", to = "2027-01-10") =>
+  departmentPeriodWorkbook({
+    report: report21,
+    directory: dir21,
+    department: "Кафедра математики",
+    from,
+    to,
+    observerVisits: [
+      { teacherId: "b", date: "2026-12-01" },
+      { teacherId: "b", date: "2026-12-02" },
+      { teacherId: "a", date: "2026-10-01" },
+    ],
+    exportedAt: new Date("2026-12-21T12:30:00"),
+  });
+const sheet21 = (name: string, book = book21()) => book.sheets.find((s) => s.name === name)!.rows;
+const value21 = (rows: XlsxCell[][], label: string) => rows.find((r) => r[0] === label)?.[1];
+
+test("Excel кафедры 1: цифры «Сводки» совпадают с расчётом «Сводки» аналитики для той же кафедры и периода", () => {
+  const department = "Кафедра математики",
+    from = "2026-11-09",
+    to = "2027-01-10";
+  // Как VisitChecklistReportDashboard: вкладка «Сводка», фильтр кафедры, свой период.
+  const scoped = select21(report21.visits, { department, group: "all", format: format21({ view: "summary" }) });
+  const rows = scoped.filter((v) => v.date >= from && v.date <= to);
+  const teachers = report21.teachers
+    .filter((t) => t.department === department)
+    .map((t) => ({ ...t, rows: rows.filter((v) => v.teacherKey === t.key) }));
+  const coverage = coverage21(offline21(report21.teachers), dir21, { from, to, department });
+  const { summary } = book21();
+  assert.equal(summary.visited, coverage.visited);
+  assert.equal(summary.total, coverage.total);
+  assert.equal(summary.lessons, lessonObservations(rows).length);
+  assert.equal(summary.observations, rows.filter((v) => !v.self).length);
+  assert.equal(summary.average, average21(rows));
+  assert.equal(summary.support, attention21(teachers).length);
+  // Условные данные: 2 из 3 (администрация и выбывший не в охвате), 2 урока, 3 наблюдения.
+  assert.deepEqual([summary.visited, summary.total, summary.lessons, summary.observations], [2, 3, 2, 3]);
+  const s = sheet21("Сводка");
+  assert.equal(value21(s, "Посещено учителей (очно)"), "2 из 3");
+  assert.equal(value21(s, "Уроков"), 2);
+  assert.equal(value21(s, "Наблюдений"), 3);
+  // Наблюдатель «средний» при очень высоком итоге: урок с расхождением, учитель в группе «Наблюдатель оценил ниже баллов».
+  assert.equal(value21(s, "Уроков с расхождением «наблюдатель ниже баллов»"), 1);
+  assert.equal(value21(s, "Учителей в группе «Нужна методическая поддержка»"), 1);
+  assert.equal(summary.supportByGroup.C, 1);
+  // Уровень урока = меньший из уровня по баллам и оценок наблюдателей: урок учителя А «Средний».
+  assert.equal(value21(s, "Уроков с уровнем «Средний»"), 1);
+  assert.equal(value21(s, "Уроков с уровнем «Очень высокий»"), 1);
+  assert.equal(value21(s, "Дата и время выгрузки"), "21.12.2026 12:30");
+  // Названия групп как на сайте, причина словами (Ира, 21.12.2026).
+  const support = sheet21("Нужна методическая поддержка")[1];
+  assert.equal(support[1], "Наблюдатель оценил ниже баллов");
+  assert.match(String(support[2]), /^08\.12: по баллам «[а-я ]+», наблюдатель Наблюдатель Д\.Т\. оценил «средний»$/);
+  assert.equal(sheet21("Итоги учителей").find((r) => r[0] === "Учитель Первый Тестович")![7], support[2]);
+  assert.ok(!/по баллам;|ниже порога|единичный результат|А:|Б:/.test(JSON.stringify(book21().sheets)));
+});
+
+test("Excel кафедры 3: учитель только с онлайн-уроком в «Не посещены» с пометкой; самоанализ и выбывшие не считаются", () => {
+  const notVisited = sheet21("Не посещены");
+  assert.deepEqual(notVisited[0], ["ФИО учителя", "Пометка"]);
+  assert.deepEqual(notVisited.slice(1), [["Учитель Онлайн Тестович", "был онлайн-урок (08.12.2026)"]]);
+  const all = book21().sheets.flatMap((s) => s.rows.flat()).map(String).join(" ");
+  assert.ok(!all.includes("Выбывший"));
+  assert.ok(!all.includes("Администрации"));
+  // Онлайн-урок не попадает в «Уроки» (он будет на листе 8), самоанализ не наблюдение.
+  const lessons = sheet21("Уроки");
+  assert.ok(lessons.slice(1).every((r) => r[1] !== "Учитель Онлайн Тестович"));
+  const teachers = sheet21("Итоги учителей");
+  assert.deepEqual(teachers.slice(1).map((r) => [r[0], r[1]]), [["Учитель Второй Тестович", 1], ["Учитель Первый Тестович", 1]]);
+});
+
+test("Excel кафедры 4: два наблюдателя на одном уроке дают одну строку в «Уроках»", () => {
+  const lessons = sheet21("Уроки");
+  assert.equal(lessons.length, 3);
+  const a = lessons.find((r) => r[1] === "Учитель Первый Тестович")!;
+  assert.equal(a[0], "08.12.2026");
+  assert.equal(a[4], "Наблюдатель Один Тестович, Наблюдатель Два Тестович");
+  assert.match(String(a[5]), /^\d+(,\d)? из \d+$/);
+  assert.equal(typeof (a[6] as { percent: number }).percent, "number");
+  assert.equal(a[10], "Средний");
+  assert.match(String(a[11]), /^у наблюдателя Наблюдатель Д\.Т\.: по его баллам [а-я ]+, его оценка средний$/);
+  assert.equal(a[12], "не отправлен");
+});
+
+test("Excel кафедры 5: период по дате урока; быстрые кнопки модулей дают правильные даты; имя файла", () => {
+  const first = book21("2026-09-01", "2026-11-08");
+  assert.equal(first.summary.lessons, 1);
+  assert.equal(sheet21("Уроки", first)[1][0], "10.09.2026");
+  assert.equal(book21("2026-12-09", "2026-12-31").summary.lessons, 0);
+  const presets = departmentExportPresets(new Date("2026-12-21T10:00:00"));
+  assert.deepEqual(presets, [
+    { label: "2-й модуль", from: "2026-11-09", to: "2027-01-10" },
+    { label: "1-й модуль", from: "2026-09-01", to: "2026-11-08" },
+    { label: "С начала года", from: "2026-09-01", to: "2026-12-21" },
+    { label: "Текущий месяц", from: "2026-12-01", to: "2026-12-21" },
+  ]);
+  assert.deepEqual(departmentExportPeriod("", "", new Date("2026-12-21T10:00:00")), { from: "2026-09-01", to: "2026-12-21" });
+  assert.equal(
+    departmentWorkbookFileName("Кафедра математики и информатики", "2026-11-09", "2027-01-10"),
+    "Кафедра_математики_и_информатики_09.11.2026-10.01.2027.xlsx",
+  );
+});
+
+test("Excel кафедры: оформление книги (жирная шапка, закреплённая строка, автофильтр, проценты 0.0, без формул)", async () => {
+  const buffer = await styledXlsxBuffer(book21().sheets);
+  const wb = new ExcelJS.Workbook();
+  await wb.xlsx.load(buffer);
+  assert.deepEqual(wb.worksheets.map((w) => w.name), [
+    "Сводка",
+    "Не посещены",
+    "Итоги учителей",
+    "Уроки",
+    "Нужна методическая поддержка",
+    "Сильные и слабые пункты",
+    "Посещения коллег",
+    "Онлайн-уроки",
+  ]);
+  const ws = wb.getWorksheet("Уроки")!;
+  assert.equal(ws.getRow(1).font?.bold, true);
+  assert.equal(ws.views[0].state, "frozen");
+  assert.ok(ws.autoFilter);
+  assert.equal(ws.getRow(2).getCell(7).numFmt, "0.0");
+  let formulas = 0;
+  wb.eachSheet((s) => s.eachRow((r) => r.eachCell((c) => { if (c.formula) formulas += 1; })));
+  assert.equal(formulas, 0);
+  const back = await readWorkbookSheets(buffer);
+  assert.equal(back[0].matrix[3][1], "2 из 3");
+});
+
+test("Excel кафедры, листы 6-8: пункты от слабых к сильным (ниже 50 % выделены), посещения коллег за период, онлайн-уроки", async () => {
+  const book = book21();
+  const items = book.sheets.find((s) => s.name === "Сильные и слабые пункты")!;
+  const percents = items.rows.slice(1).map((r) => (r[1] as { percent: number }).percent);
+  assert.ok(percents.length > 5);
+  assert.deepEqual(percents, [...percents].sort((a, b) => a - b));
+  assert.deepEqual(items.highlight, percents.map((p, i) => (p < 50 ? i + 1 : -1)).filter((i) => i > 0));
+  const colleagues = sheet21("Посещения коллег", book);
+  assert.deepEqual(colleagues.slice(1), [
+    ["Учитель Второй Тестович", 2],
+    ["Учитель Онлайн Тестович", 0],
+    ["Учитель Первый Тестович", 0],
+  ]);
+  const online = sheet21("Онлайн-уроки", book);
+  assert.equal(online.length, 2);
+  assert.equal(online[1][1], "Учитель Онлайн Тестович");
+  assert.deepEqual(online[0], sheet21("Уроки", book)[0]);
+  // Выделение ниже 50 % попадает в файл заливкой.
+  const weak = book21();
+  weak.sheets[5].highlight = [1];
+  const wb = new ExcelJS.Workbook();
+  await wb.xlsx.load(await styledXlsxBuffer(weak.sheets));
+  const fill = wb.getWorksheet("Сильные и слабые пункты")!.getRow(2).getCell(1).fill as { fgColor?: { argb?: string } };
+  assert.equal(fill.fgColor?.argb, "FFF8D7DA");
+});

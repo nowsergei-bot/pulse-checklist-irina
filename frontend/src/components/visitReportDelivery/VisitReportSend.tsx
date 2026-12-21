@@ -13,6 +13,11 @@ import {
 } from '../../api/visitReportDelivery';
 import { buildLessonReport, reportPersonKey, type ReportVisit } from '../../lib/lessonVisitChecklist/visitChecklistReport';
 import {
+  COVERAGE_EXCLUDED_DEPARTMENT_IDS,
+  departmentExportPeriod,
+  departmentExportPresets,
+  departmentPeriodWorkbook,
+  departmentWorkbookFileName,
   departmentReportLessons,
   lessonLevelIndex,
   lessonPdfData,
@@ -37,6 +42,7 @@ import {
   reportNumber,
 } from '../../lib/lessonVisitChecklist/visitChecklistCloudPdf';
 import { cacheLessonReportsMenu, LESSON_REPORTS_SECTION_PATH } from '../../lib/visitChecklistNav';
+import { downloadBuffer, styledXlsxBuffer } from '../../lib/excelWorkbook';
 import TeacherLessonReportView, { FullLessonReportView } from './VisitReportView';
 
 /** Прежняя кнопка отправки в экране «урок v3»: отправка оттуда закрыта, ведёт в раздел кафедры. */
@@ -218,6 +224,7 @@ export function DepartmentLessonReports() {
             {newCount ? ` · новых: ${newCount}` : ''}
           </span>
         </div>
+        <DepartmentExcelExport section={section} from={from} to={to} onPeriod={(f, t) => update({ from: f, to: t })} />
         {visible.length ? (
           <div className="vlr-scroll">
             <table className="vlr-table vlr-list">
@@ -493,6 +500,122 @@ function LessonReportCard({
           </div>
         </div>
       ) : null}
+    </div>
+  );
+}
+
+const XLSX_TYPE = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+
+/** Книга кафедры за период из данных раздела (данные одной кафедры сервер отдаёт только тому, кому она открыта). */
+async function departmentWorkbookBuffer(data: LessonReportsSection, departmentId: string, from: string, to: string) {
+  const name = data.directory.departments.find((d) => d.id === departmentId)?.name || '';
+  const report = buildLessonReport(data.responses, data.checklist, data.directory);
+  const book = departmentPeriodWorkbook({
+    report,
+    directory: data.directory,
+    department: name,
+    from,
+    to,
+    lessons: data.lessons,
+    responses: data.responses,
+    observerVisits: data.observerVisits,
+  });
+  return { name, buffer: await styledXlsxBuffer(book.sheets) };
+}
+
+/**
+ * «Скачать Excel кафедры за период» (ТЗ 21.12.2026): период из фильтра раздела и быстрые кнопки,
+ * руководитель выбирает только свои кафедры, наши трое любую и «Все кафедры архивом».
+ */
+function DepartmentExcelExport({
+  section,
+  from,
+  to,
+  onPeriod,
+}: {
+  section: LessonReportsSection;
+  from: string;
+  to: string;
+  onPeriod: (from: string, to: string) => void;
+}) {
+  const options = useMemo(() => {
+    const excluded = new Set(COVERAGE_EXCLUDED_DEPARTMENT_IDS);
+    const withTeachers = new Set(section.directory.teachers.map((t) => t.departmentId));
+    return section.directory.departments
+      .filter((d) =>
+        section.access.all ? !excluded.has(d.id) && withTeachers.has(d.id) : section.access.departments.includes(d.id),
+      )
+      .sort((a, b) => a.name.localeCompare(b.name, 'ru'));
+  }, [section]);
+  const [departmentId, setDepartmentId] = useState('');
+  const [busy, setBusy] = useState('');
+  const [error, setError] = useState('');
+  const chosen = options.some((d) => d.id === departmentId) ? departmentId : options[0]?.id || '';
+  const presets = useMemo(() => departmentExportPresets(), []);
+  const period = departmentExportPeriod(from, to);
+  const run = async (kind: 'one' | 'all') => {
+    setBusy(kind);
+    setError('');
+    try {
+      if (kind === 'one') {
+        const data = await getLessonReportsSection(chosen);
+        const { name, buffer } = await departmentWorkbookBuffer(data, chosen, period.from, period.to);
+        downloadBuffer(departmentWorkbookFileName(name, period.from, period.to), buffer, XLSX_TYPE);
+      } else {
+        const data = await getLessonReportsSection();
+        const JSZip = (await import('jszip')).default;
+        const zip = new JSZip();
+        for (const d of options) {
+          const { name, buffer } = await departmentWorkbookBuffer(data, d.id, period.from, period.to);
+          zip.file(departmentWorkbookFileName(name, period.from, period.to), buffer);
+        }
+        const blob = await zip.generateAsync({ type: 'blob' });
+        downloadBuffer(`Кафедры_${dateRu(period.from)}-${dateRu(period.to)}.zip`, blob, 'application/zip');
+      }
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Не удалось сформировать Excel');
+    } finally {
+      setBusy('');
+    }
+  };
+  if (!options.length) return null;
+  return (
+    <div className="vlr-toolbar" style={{ gap: "0.5rem 0.75rem" }} aria-label="Excel кафедры за период">
+      <span className="vlr-muted">Период:</span>
+      {presets.map((p) => (
+        <button
+          key={p.label}
+          type="button"
+          className={`btn btn-sm${from === p.from && to === p.to ? ' primary' : ''}`}
+          onClick={() => onPeriod(p.from, p.to)}
+        >
+          {p.label}
+        </button>
+      ))}
+      {options.length > 1 ? (
+        <label>
+          Кафедра для Excel{' '}
+          <select value={chosen} onChange={(e) => setDepartmentId(e.target.value)}>
+            {options.map((d) => (
+              <option key={d.id} value={d.id}>
+                {d.name}
+              </option>
+            ))}
+          </select>
+        </label>
+      ) : null}
+      <button type="button" className="btn btn-sm primary" disabled={Boolean(busy)} onClick={() => void run('one')}>
+        {busy === 'one' ? 'Готовим Excel…' : 'Скачать Excel кафедры за период'}
+      </button>
+      {section.access.all ? (
+        <button type="button" className="btn btn-sm" disabled={Boolean(busy)} onClick={() => void run('all')}>
+          {busy === 'all' ? 'Готовим архив…' : 'Все кафедры архивом'}
+        </button>
+      ) : null}
+      <span className="vlr-muted">
+        {dateRu(period.from)}-{dateRu(period.to)}
+      </span>
+      {error ? <span className="err">{error}</span> : null}
     </div>
   );
 }

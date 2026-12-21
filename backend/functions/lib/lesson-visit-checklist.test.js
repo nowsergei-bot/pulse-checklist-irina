@@ -656,6 +656,29 @@ test('lesson reports: department head sees only own department; teacher, deputy 
   });
 });
 
+test('Excel кафедры за период: руководитель получает только свою кафедру, чужая 403; трое любую; учитель и ключ API отказ', async () => {
+  await withWorld({}, async (w) => {
+    const sec = (actor, department, viaKey = false) => delivery.readLessonReportsSection(w.pool, actor, viaKey, deps(), { department });
+    assert.deepEqual((await sec(leaderA, teacherA.departmentId)).responses.map((r) => r.id).sort(), [11, 12]);
+    await assert.rejects(sec(leaderA, teacherB.departmentId), (e) => e.httpStatus === 403);
+    assert.deepEqual((await sec(person('novozhilov'), teacherB.departmentId)).responses.map((r) => r.id), [21]);
+    assert.deepEqual((await sec(person('kostyukovich'), teacherA.departmentId)).responses.map((r) => r.id).sort(), [11, 12]);
+    for (const actor of [teacherUserA, deputy]) {
+      await assert.rejects(sec(actor, teacherA.departmentId), (e) => e.httpStatus === 403);
+    }
+    await assert.rejects(sec(person('kostyukovich'), teacherA.departmentId, true), (e) => e.httpStatus === 403);
+    // «Посещения коллег»: только учителя запрошенной кафедры как наблюдатели, на уроках любых кафедр, без самоанализа.
+    for (const dept of [teacherA.departmentId, teacherB.departmentId]) {
+      const visits = (await sec(person('novozhilov'), dept)).observerVisits;
+      const ids = new Set(seed.teachers.filter((t) => t.departmentId === dept).map((t) => String(t.id)));
+      const expected = w.responses.filter((r) => r.answers_json.general.visit_format !== 'Самоанализ' && observers.some((o) => o.name === r.answers_json.general.visitor_name && ids.has(String(o.id))));
+      assert.equal(visits.length, expected.length);
+      if (dept === teacherA.departmentId) assert.ok(visits.length >= 2);
+      assert.ok(visits.every((v) => ids.has(v.teacherId) && v.date === '2026-12-02'));
+    }
+  });
+});
+
 test('lesson reports: two observers of one lesson are one lesson; self-analysis and other lessons cannot join it', async () => {
   await withWorld({}, async (w) => {
     await viewed(w, leaderA);

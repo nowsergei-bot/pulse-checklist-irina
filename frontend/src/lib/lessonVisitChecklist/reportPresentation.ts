@@ -2933,3 +2933,408 @@ export function filterTutorSheets(
       (!search || `${r.teacher} ${r.tutor}`.toLocaleLowerCase("ru").includes(search)),
   );
 }
+
+/* ───────────── Excel «Отчёт кафедры за период» (ТЗ 21.12.2026) ───────────── */
+
+/** Ячейка выгрузки: текст, число или процент (число с одним знаком после запятой). */
+export type XlsxCell = string | number | { percent: number };
+export type XlsxSheet = { name: string; rows: XlsxCell[][]; highlight?: number[] };
+
+const isoDay = (d: Date) =>
+  `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+const ruDay = (iso: string) => (iso ? iso.slice(0, 10).split("-").reverse().join(".") : "");
+
+/** Быстрые кнопки периода: модули из VISIT_DYNAMICS_MODULES (как в «Динамике»), учебный год и текущий месяц. */
+export function departmentExportPresets(now = new Date()): { label: string; from: string; to: string }[] {
+  const today = isoDay(now);
+  const module = (n: number) => VISIT_DYNAMICS_MODULES.find((m) => m.name === `${n}-й модуль`);
+  const out: { label: string; from: string; to: string }[] = [];
+  for (const n of [2, 1]) {
+    const m = module(n);
+    if (m) out.push({ label: m.name, from: m.from, to: m.to });
+  }
+  out.push({ label: "С начала года", from: REPORT_START, to: today });
+  out.push({ label: "Текущий месяц", from: `${today.slice(0, 8)}01`, to: today });
+  return out;
+}
+
+/** Период выгрузки: пустые даты фильтра раздела = с начала учебного года по сегодня. */
+export function departmentExportPeriod(from: string, to: string, now = new Date()): { from: string; to: string } {
+  return { from: from || REPORT_START, to: to || isoDay(now) };
+}
+
+/** «Кафедра_математики_и_информатики_09.11.2026-10.01.2027.xlsx». */
+export function departmentWorkbookFileName(department: string, from: string, to: string): string {
+  const name = department
+    .replace(/^кафедра\s+/i, "")
+    .replace(/[\\/:*?"<>|«»]+/g, "")
+    .trim()
+    .replace(/\s+/g, "_");
+  return `Кафедра_${name || "без_названия"}_${ruDay(from)}-${ruDay(to)}.xlsx`;
+}
+
+export type DepartmentPeriodSummary = {
+  visited: number;
+  total: number;
+  lessons: number;
+  observations: number;
+  average: number | null;
+  levels: number[];
+  withoutLevel: number;
+  support: number;
+  supportByGroup: Record<AttentionGroup, number>;
+  observerLower: number;
+};
+
+const percentCell = (v: number | null | undefined): XlsxCell =>
+  v == null || !Number.isFinite(v) ? "" : { percent: Math.round(v * 10) / 10 };
+const scoreText = (v: number) => String(Math.round(v * 10) / 10).replace(".", ",");
+const levelName = (i: number) => (i >= 0 ? LEVELS[i] : "нет оценки");
+const lessonDateKey = (a: ReportVisit, b: ReportVisit) =>
+  a.date.localeCompare(b.date) || a.teacher.localeCompare(b.teacher, "ru") || a.className.localeCompare(b.className, "ru");
+
+/** Статус отчёта учителю для выгрузки: отправка, открытие учителем или новые правки после отправки. */
+function deliveryStatusText(
+  stored: { viewed_by_me: string | null; deliveries: LessonReportDelivery[] } | undefined,
+  fingerprint: string,
+): string {
+  const last = stored?.deliveries[stored.deliveries.length - 1];
+  if (!last) return "не отправлен";
+  const status = lessonReportStatus(stored, fingerprint);
+  const when = ruDay(last.sent_at);
+  return status === "Открыт учителем"
+    ? `отправлен ${when}, открыт учителем`
+    : status === "Есть обновление"
+      ? `отправлен ${when}, после отправки есть правки`
+      : `отправлен ${when}`;
+}
+
+/** Оценка наблюдателя по уроку: «Высокий» или «Иванов И. И.: высокий; Петров П. П.: средний». */
+function observerRatingsText(lesson: ReportVisit): string {
+  const observations = lesson.observations?.length ? lesson.observations : [lesson];
+  const rated = observations.filter((v) => observerRatingIndex(v.rating) >= 0);
+  if (!rated.length) return "нет оценки";
+  if (observations.length === 1) return LEVELS[observerRatingIndex(rated[0].rating)];
+  return rated.map((v) => `${shortName(v.visitor)}: ${levelLower(observerRatingIndex(v.rating))}`).join("; ");
+}
+
+const dayMonth = (iso: string) => (iso ? `${iso.slice(8, 10)}.${iso.slice(5, 7)}` : "без даты");
+const percentText = (v: number) => `${String(Math.round(v * 10) / 10).replace(".", ",")} %`;
+const observerNameFor = (lesson: ReportVisit, v: ReportVisit) =>
+  (lesson.observations?.length || 1) > 1 ? ` ${shortName(v.visitor)}` : "";
+
+/**
+ * Расхождение урока словами для Excel: «по баллам высокий, оценка наблюдателя средний»; при нескольких
+ * наблюдателях у каждого свой чек-лист: «у наблюдателя Т.У.: по его баллам высокий, его оценка очень высокий».
+ */
+export function lessonMismatchWords(lesson: ReportVisit): string {
+  const several = (lesson.observations?.length || 1) > 1;
+  return observerMismatches(lesson)
+    .map((m) =>
+      several
+        ? `у наблюдателя ${shortName(m.visit.visitor)}: по его баллам ${lower(m.score)}, его оценка ${lower(m.observer)}`
+        : `по баллам ${lower(m.score)}, оценка наблюдателя ${lower(m.observer)}`,
+    )
+    .join("; ");
+}
+
+/**
+ * Почему учитель в «Нужна методическая поддержка», человеческим языком (Ира, 21.12.2026):
+ * «оба урока ниже 70 %; 09.12 наблюдатель оценил урок как «очень низкий»»,
+ * «03.12: по баллам «очень высокий», наблюдатель оценил «средний»». Правила групп не меняются (attentionTeachers).
+ */
+export function supportReasonWords(rows: ReportVisit[]): string {
+  const lessons = lessonObservations(rows).sort((a, b) => a.date.localeCompare(b.date));
+  const full = lessons.filter((l) => scorePercent(l) != null);
+  const low = full.filter((l) => scorePercent(l)! < 70);
+  const parts: string[] = [];
+  if (low.length && low.length === full.length && full.length > 1) {
+    parts.push(full.length === 2 ? "оба урока ниже 70 %" : `все ${full.length} ${pluralRu(full.length, ["урок", "урока", "уроков"])} ниже 70 %`);
+  } else if (low.length === 1) {
+    parts.push(`урок ${dayMonth(low[0].date)} ниже 70 % (${percentText(scorePercent(low[0])!)})`);
+  } else if (low.length > 1) {
+    parts.push(`${low.length} ${pluralRu(low.length, ["урок", "урока", "уроков"])} из ${full.length} ниже 70 % (${low.map((l) => dayMonth(l.date)).join(", ")})`);
+  }
+  const below50 = low.filter((l) => scorePercent(l)! < 50);
+  if (below50.length && !(low.length === 1 && below50.length === 1))
+    parts.push(`ниже 50 %: ${below50.map((l) => dayMonth(l.date)).join(", ")}`);
+  else if (below50.length) parts[parts.length - 1] = parts[parts.length - 1].replace("ниже 70 %", "ниже 50 %");
+  const average = schoolAverage(rows);
+  if (average != null && average < 70 && !(low.length === full.length && full.length > 1))
+    parts.push(`средний итог ${percentText(average)}`);
+  for (const l of lessons) {
+    const percent = scorePercent(l);
+    const seen = new Set<string>();
+    for (const m of observerMismatches(l)) {
+      if (m.observer >= m.score || m.observer > 2 || (m.observer === 2 && percent == null)) continue;
+      const name = observerNameFor(l, m.visit);
+      seen.add(m.visit.visitor);
+      parts.push(
+        m.observer <= 1
+          ? `${dayMonth(l.date)} наблюдатель${name} оценил урок как «${lower(m.observer)}»`
+          : `${dayMonth(l.date)}: по баллам «${lower(m.score)}», наблюдатель${name} оценил «${lower(m.observer)}»`,
+      );
+    }
+    if (percent == null)
+      for (const v of l.observations || [l]) {
+        const r = v.self ? -1 : observerRatingIndex(v.rating);
+        if (r >= 0 && r <= 1 && !seen.has(v.visitor))
+          parts.push(`${dayMonth(l.date)} наблюдатель${observerNameFor(l, v)} оценил урок как «${lower(r)}»`);
+      }
+    const limit = percent != null && percent >= 70 ? levelLimitCodes(l) : [];
+    if (limit.length)
+      parts.push(`${dayMonth(l.date)}: уровень урока ограничен «средним» (${pluralRu(limit.length, ["пункт", "пункта", "пунктов"])} ${limit.join(", ")})`);
+  }
+  return [...new Set(parts)].join("; ");
+}
+
+/** Строка урока: общая для листов «Уроки» и «Онлайн-уроки». */
+export const DEPARTMENT_LESSON_HEADERS = [
+  "Дата",
+  "Учитель",
+  "Класс",
+  "Предмет",
+  "Наблюдатели",
+  "Итог",
+  "Процент",
+  "Уровень по баллам",
+  "Ограничитель (пункты)",
+  "Оценка наблюдателя",
+  "Уровень урока",
+  "Расхождение",
+  "Отчёт учителю",
+];
+function departmentLessonRow(
+  lesson: ReportVisit,
+  status: (lesson: ReportVisit) => string,
+): XlsxCell[] {
+  const observations = lesson.observations?.length ? lesson.observations : [lesson];
+  const data = lessonPdfData(lesson);
+  const total =
+    lesson.score.total != null
+      ? `${scoreText(lesson.score.total)} из ${lesson.score.max}`
+      : preliminaryPercent(lesson) != null
+        ? "предварительный"
+        : "нет итога";
+  return [
+    ruDay(lesson.date),
+    lesson.teacher,
+    lesson.className,
+    lesson.subject,
+    observations.map((v) => v.visitor || "Наблюдатель не указан").join(", "),
+    total,
+    percentCell(scorePercent(lesson) ?? preliminaryPercent(lesson)),
+    levelName(effectiveLevelIndex(lesson)),
+    levelLimitCodes(lesson).join(", "),
+    observerRatingsText(lesson),
+    levelName(lessonLevelIndex(data)),
+    lessonMismatchWords(lesson),
+    status(lesson),
+  ];
+}
+
+/**
+ * Excel руководителя кафедры за период (листы 1-8). Всё считается теми же функциями, что «Сводка»
+ * и «Результаты учителей» аналитики с фильтром кафедры и периода: только очные уроки, урок = учитель + дата
+ * + класс + предмет (несколько наблюдателей = одна строка), самоанализ не считается, охват без выбывших
+ * и администрации. Уровень урока = меньший из уровня по баллам и оценок наблюдателей.
+ */
+export function departmentPeriodWorkbook(p: {
+  report: { visits: ReportVisit[]; teachers: ReportTeacher[] };
+  directory: LessonVisitDirectory;
+  /** Название кафедры, как в аналитике (ReportVisit.department). */
+  department: string;
+  from: string;
+  to: string;
+  lessons?: Record<string, { viewed_by_me: string | null; deliveries: LessonReportDelivery[] }>;
+  responses?: { id: number; edit?: { count: number } | null }[];
+  /** Чек-листы, где учитель справочника был наблюдателем (любые кафедры), от сервера раздела. */
+  observerVisits?: { teacherId: string; date: string }[];
+  exportedAt?: Date;
+}): { sheets: XlsxSheet[]; summary: DepartmentPeriodSummary } {
+  const { report, directory, department, from, to } = p;
+  const inPeriod = (v: ReportVisit) => v.date >= from && v.date <= to;
+  // Как «Сводка» с фильтром кафедры и периодом «Свой»: selectReportRows(format offline) → период.
+  const rows = selectReportRows(report.visits, { department, format: "offline" }).filter(inPeriod);
+  const lessons = lessonObservations(rows).sort(lessonDateKey);
+  const teachers = report.teachers
+    .filter((t) => t.department === department)
+    .map((t) => ({ ...t, rows: rows.filter((v) => v.teacherKey === t.key) }));
+  const coverage = visitCoverage(offlineCoverageTeachers(report.teachers), directory, { from, to, department });
+  const onlineLessons = lessonObservations(
+    selectReportRows(report.visits, { department, format: "online" }).filter((v) => !v.self && inPeriod(v)),
+  ).sort(lessonDateKey);
+  const support = attentionTeachers(teachers);
+  const average = schoolAverage(rows);
+  const levelOf = (l: ReportVisit) => lessonLevelIndex(lessonPdfData(l));
+  const levels = LEVELS.map((_, i) => lessons.filter((l) => levelOf(l) === i).length);
+  const observerLower = lessons.filter((l) => mismatchByDirection(l).lower).length;
+  const supportByGroup = { A: 0, B: 0, C: 0 } as Record<AttentionGroup, number>;
+  for (const t of support) supportByGroup[t.group] += 1;
+  const summary: DepartmentPeriodSummary = {
+    visited: coverage.visited,
+    total: coverage.total,
+    lessons: lessons.length,
+    observations: rows.filter((v) => !v.self).length,
+    average,
+    levels,
+    withoutLevel: lessons.length - levels.reduce((n, c) => n + c, 0),
+    support: support.length,
+    supportByGroup,
+    observerLower,
+  };
+  const status = (lesson: ReportVisit) =>
+    deliveryStatusText(
+      p.lessons?.[lessonReportKey(lesson)],
+      lessonReportFingerprint(lessonReportIds(lesson), p.responses || []),
+    );
+  const at = p.exportedAt || new Date();
+  const time = `${String(at.getHours()).padStart(2, "0")}:${String(at.getMinutes()).padStart(2, "0")}`;
+
+  const sheet1: XlsxCell[][] = [
+    ["Показатель", "Значение"],
+    ["Кафедра", department],
+    ["Период", `${ruDay(from)}-${ruDay(to)}`],
+    ["Посещено учителей (очно)", `${coverage.visited} из ${coverage.total}`],
+    ["Уроков", summary.lessons],
+    ["Наблюдений", summary.observations],
+    ["Средний итог кафедры", average == null ? "нет полных итогов" : percentCell(average)],
+    ["Уровень среднего итога", average == null ? "нет оценки" : LEVELS[levelIndex(average)]],
+    ...LEVELS.map((name, i): XlsxCell[] => [`Уроков с уровнем «${name}»`, levels[i]]),
+    ...(summary.withoutLevel ? [["Уроков без итога и оценки наблюдателя", summary.withoutLevel] as XlsxCell[]] : []),
+    ["Учителей в группе «Нужна методическая поддержка»", summary.support],
+    ...ATTENTION_GROUP_ORDER.map((g): XlsxCell[] => [`  из них «${ATTENTION_GROUP_NAMES[g]}»`, supportByGroup[g]]),
+    ["Уроков с расхождением «наблюдатель ниже баллов»", observerLower],
+    ["Дата и время выгрузки", `${ruDay(isoDay(at))} ${time}`],
+  ];
+
+  const onlineDates = new Map<string, string[]>();
+  for (const l of onlineLessons) onlineDates.set(l.teacherKey, [...(onlineDates.get(l.teacherKey) || []), ruDay(l.date)]);
+  const sheet2: XlsxCell[][] = [
+    ["ФИО учителя", "Пометка"],
+    ...[...coverage.notVisited]
+      .sort((a, b) => a.name.localeCompare(b.name, "ru"))
+      .map((t): XlsxCell[] => {
+        const dates = [...new Set(onlineDates.get(t.key) || [])];
+        return [t.name, dates.length ? `был онлайн-урок (${dates.join(", ")})` : ""];
+      }),
+  ];
+
+  const supportByKey = new Map(support.map((t) => [t.key, t]));
+  const sheet3: XlsxCell[][] = [
+    [
+      "ФИО",
+      "Уроков",
+      "Средний итог",
+      "Уровень по баллам",
+      "Самая низкая оценка наблюдателя",
+      "Дата этой оценки",
+      "Группа поддержки",
+      "Причина",
+      "Расхождений",
+    ],
+    ...teachers
+      .filter((t) => lessonObservations(t.rows).length)
+      .sort((a, b) => a.name.localeCompare(b.name, "ru"))
+      .map((t): XlsxCell[] => {
+        const own = lessonObservations(t.rows);
+        const avg = schoolAverage(t.rows);
+        const observer = observerLevel(t.rows);
+        const s = supportByKey.get(t.key);
+        return [
+          t.name,
+          own.length,
+          avg == null ? "нет полного итога" : percentCell(avg),
+          avg == null ? "нет оценки" : LEVELS[levelIndex(avg)],
+          observer ? LEVELS[observer.lowest - 1] : "нет оценки",
+          observer ? ruDay(observer.lowestDate) : "",
+          s ? ATTENTION_GROUP_NAMES[s.group] : "",
+          s ? supportReasonWords(t.rows) : "",
+          own.reduce((n, l) => n + observerMismatches(l).length, 0),
+        ];
+      }),
+  ];
+
+  const sheet4: XlsxCell[][] = [DEPARTMENT_LESSON_HEADERS, ...lessons.map((l) => departmentLessonRow(l, status))];
+
+  const sheet5: XlsxCell[][] = [
+    ["Учитель", "Группа", "Причина", "Уроки (даты)"],
+    ...ATTENTION_GROUP_ORDER.flatMap((g) =>
+      support
+        .filter((t) => t.group === g)
+        .sort((a, b) => a.name.localeCompare(b.name, "ru"))
+        .map((t): XlsxCell[] => {
+          const flagged = lessonObservations(t.rows)
+            .filter((l) => lessonAttention(l).below70)
+            .sort(lessonDateKey)
+            .map((l) => `${ruDay(l.date)} (${[l.className, l.subject].filter(Boolean).join(", ")})`);
+          return [
+            t.name,
+            ATTENTION_GROUP_NAMES[g],
+            supportReasonWords(t.rows),
+            flagged.join("; "),
+          ];
+        }),
+    ),
+  ];
+
+  // Лист 6: пункты по полным и предварительным урокам кафедры, как вкладка «Критерии урока» (сигнальные оценки).
+  const itemStats = new Map<string, { max: number; percents: number[]; byTeacher: Map<string, number[]> }>();
+  for (const l of lessons)
+    for (const i of signalItems(l.score.items.filter((x) => x.value != null && !x.na))) {
+      if (!i.max) continue;
+      const st = itemStats.get(i.code) || { max: i.max, percents: [] as number[], byTeacher: new Map<string, number[]>() };
+      const pct = (i.value! / i.max) * 100;
+      st.percents.push(pct);
+      st.byTeacher.set(l.teacherKey, [...(st.byTeacher.get(l.teacherKey) || []), pct]);
+      itemStats.set(i.code, st);
+    }
+  const items = [...itemStats]
+    .map(([code, st]) => ({
+      code,
+      percent: mean(st.percents)!,
+      below70: [...st.byTeacher.values()].filter((v) => mean(v)! < 70).length,
+      teachers: st.byTeacher.size,
+    }))
+    .sort((a, b) => a.percent - b.percent || a.code.localeCompare(b.code, "ru", { numeric: true }));
+  const sheet6: XlsxCell[][] = [
+    ["Пункт", "Средний процент по кафедре", "Учителей ниже 70 %", "Учителей с оценкой пункта"],
+    ...items.map((i): XlsxCell[] => [
+      `${reportItemCode(i.code)} ${SHORT_TITLES[i.code] || reportItemTitle(i.code)}`,
+      percentCell(i.percent),
+      i.below70,
+      i.teachers,
+    ]),
+  ];
+  const weakRows = items.map((i, n) => (i.percent < 50 ? n + 1 : -1)).filter((n) => n > 0);
+
+  // Лист 7: сколько уроков коллег учитель кафедры посетил наблюдателем за период (любые кафедры).
+  const visitsByTeacher = new Map<string, number>();
+  for (const v of p.observerVisits || [])
+    if (v.date >= from && v.date <= to) visitsByTeacher.set(v.teacherId, (visitsByTeacher.get(v.teacherId) || 0) + 1);
+  const rosterTeachers = directory.teachers
+    .filter((t) => report.teachers.some((r) => r.key === reportPersonKey(t.name) && r.department === department))
+    .sort((a, b) => a.name.localeCompare(b.name, "ru"));
+  const sheet7: XlsxCell[][] = [
+    ["Учитель", "Посетил уроков коллег"],
+    ...rosterTeachers
+      .map((t): XlsxCell[] => [t.name, visitsByTeacher.get(String(t.id)) || 0])
+      .sort((a, b) => Number(b[1]) - Number(a[1]) || String(a[0]).localeCompare(String(b[0]), "ru")),
+  ];
+
+  const sheet8: XlsxCell[][] = [DEPARTMENT_LESSON_HEADERS, ...onlineLessons.map((l) => departmentLessonRow(l, status))];
+
+  return {
+    summary,
+    sheets: [
+      { name: "Сводка", rows: sheet1 },
+      { name: "Не посещены", rows: sheet2 },
+      { name: "Итоги учителей", rows: sheet3 },
+      { name: "Уроки", rows: sheet4 },
+      { name: "Нужна методическая поддержка", rows: sheet5 },
+      { name: "Сильные и слабые пункты", rows: sheet6, highlight: weakRows },
+      { name: "Посещения коллег", rows: sheet7 },
+      { name: "Онлайн-уроки", rows: sheet8 },
+    ],
+  };
+}
