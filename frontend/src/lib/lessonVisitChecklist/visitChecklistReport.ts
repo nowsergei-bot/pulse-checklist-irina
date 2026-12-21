@@ -593,6 +593,10 @@ export type ReportVisit = {
   feedback: string;
   practice: string;
   pairKey: string | null;
+  /** Учитель, как он записан в чек-листе (до склеек справочника): для листа «Нет в справочнике». */
+  teacherWritten?: string;
+  /** Учитель найден в справочнике (действующие или выбывшие). */
+  inDirectory?: boolean;
   /** Чек-лист исправлен после отправки: дата и время последней правки (ISO). */
   editedAt?: string;
   /** Только у урока из lessonObservations: чек-листы наблюдателей этого урока. */
@@ -719,10 +723,17 @@ export function buildLessonReport(
       teacher !== "Педагог не указан" && date && subject && className
         ? [teacherKey, date, norm(subject), reportClassKey(className)].join("|")
         : null;
+    const raw = row.general || {};
+    const teacherWritten =
+      [raw.teacher_name, raw.teacher, raw.teacher_id].map((x) => String(x || "").trim()).find(Boolean) || "";
     return {
       id: row.id,
       teacher,
       teacherKey,
+      teacherWritten,
+      inDirectory: Boolean(
+        teacherRow || recordsByPerson.has(teacherKey),
+      ),
       department,
       date,
       subject,
@@ -763,8 +774,14 @@ export function buildLessonReport(
       ...(row.edit?.edited_at ? { editedAt: row.edit.edited_at } : {}),
     };
   });
+  // Не сотрудники гимназии (практиканты, стажёры; решение руководства 21.12.2026): их уроки не входят
+  // ни в одни итоги. Список хранится в справочнике (directory.nonStaff, хеши написаний ФИО).
+  const nonStaff = new Set((directory.nonStaff || []).map((n) => n.key));
+  const isNonStaff = (v: ReportVisit) =>
+    nonStaff.size > 0 &&
+    [v.teacher, v.teacherWritten || ""].some((name) => nonStaff.has(teacherAliasKey(name)));
   const year = visits.filter(
-    (v) => v.date >= REPORT_START && v.date <= week.today,
+    (v) => v.date >= REPORT_START && v.date <= week.today && !isNonStaff(v),
   );
   for (const visit of year) {
     if (!roster.has(visit.teacherKey))

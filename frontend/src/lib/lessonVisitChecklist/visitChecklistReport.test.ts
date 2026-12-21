@@ -2383,7 +2383,7 @@ test("Excel кафедры 1: цифры «Сводки» совпадают с 
   const support = sheet21("Нужна методическая поддержка")[1];
   assert.equal(support[1], "Наблюдатель оценил ниже баллов");
   assert.match(String(support[2]), /^08\.12: по баллам «[а-я ]+», наблюдатель Наблюдатель Д\.Т\. оценил «средний»$/);
-  assert.equal(sheet21("Итоги учителей").find((r) => r[0] === "Учитель Первый Тестович")![7], support[2]);
+  assert.equal(sheet21("Итоги учителей").find((r) => r[0] === "Учитель Первый Тестович")![8], support[2]);
   assert.ok(!/по баллам;|ниже порога|единичный результат|А:|Б:/.test(JSON.stringify(book21().sheets)));
 });
 
@@ -2398,7 +2398,7 @@ test("Excel кафедры 3: учитель только с онлайн-уро
   const lessons = sheet21("Уроки");
   assert.ok(lessons.slice(1).every((r) => r[1] !== "Учитель Онлайн Тестович"));
   const teachers = sheet21("Итоги учителей");
-  assert.deepEqual(teachers.slice(1).map((r) => [r[0], r[1]]), [["Учитель Второй Тестович", 1], ["Учитель Первый Тестович", 1]]);
+  assert.deepEqual(teachers.slice(1).map((r) => [r[0], r[1], r[2]]), [["Учитель Второй Тестович", "", 1], ["Учитель Первый Тестович", "", 1]]);
 });
 
 test("Excel кафедры 4: два наблюдателя на одном уроке дают одну строку в «Уроках»", () => {
@@ -2483,4 +2483,70 @@ test("Excel кафедры, листы 6-8: пункты от слабых к с
   await wb.xlsx.load(await styledXlsxBuffer(weak.sheets));
   const fill = wb.getWorksheet("Сильные и слабые пункты")!.getRow(2).getCell(1).fill as { fgColor?: { argb?: string } };
   assert.equal(fill.fgColor?.argb, "FFF8D7DA");
+});
+
+test("Excel кафедры: «Статус» в «Итогах учителей» объясняет, почему строк больше, чем «Посещено»", () => {
+  const extra = [
+    ...rows21.filter((r) => r.id !== 8),
+    visit21(31, "", "2026-12-03", "Наблюдатель Один Тестович", { teacher_name: "Учитель Выбывший Тестович", department_id: "d" }),
+    visit21(32, "", "2026-12-04", "Наблюдатель Один Тестович", { teacher_name: "Учитель Неизвестный Тестович", department_id: "d" }),
+  ];
+  const dir = { ...dir21, teachers: [...dir21.teachers, { id: "q", name: "Сотрудник Учебной Части Тестович", departmentId: "dept_academic" }],
+    departments: [...dir21.departments, { id: "dept_academic", name: "Учебная часть" }] };
+  extra.push(visit21(33, "q", "2026-12-05", "Наблюдатель Один Тестович", { department_id: "d" }));
+  const report = buildLessonReport(extra, formAll, dir, at12);
+  const rows = (name: string) =>
+    departmentPeriodWorkbook({ report, directory: dir, department: name, from: "2026-11-09", to: "2027-01-10" })
+      .sheets.find((s) => s.name === "Итоги учителей")!.rows.slice(1).map((r) => [r[0], r[1]]);
+  const math = rows("Кафедра математики");
+  assert.deepEqual(math.find((r) => r[0] === "Учитель Выбывший Тестович"), ["Учитель Выбывший Тестович", "выбыл"]);
+  assert.deepEqual(math.find((r) => r[0] === "Учитель Неизвестный Тестович"), ["Учитель Неизвестный Тестович", "нет в справочнике"]);
+  assert.deepEqual(math.find((r) => r[0] === "Учитель Первый Тестович"), ["Учитель Первый Тестович", ""]);
+  assert.deepEqual(rows("Учебная часть"), [["Сотрудник Учебной Части Тестович", "не в охвате (учебная часть)"]]);
+});
+
+import { teacherAliasKey as aliasKey21 } from "./visitChecklistReport.ts";
+import { unmatchedTeacherVisits } from "./reportPresentation.ts";
+
+test("справочник 21.12: склейка латинского написания, «не сотрудники» вне итогов, лист «Нет в справочнике»", () => {
+  const dir: LessonVisitDirectory = {
+    ...dir21,
+    teacherAliases: [{ key: aliasKey21("Teacher Latin Spelling"), teacherId: "c" }],
+    nonStaff: [{ key: aliasKey21("Практикант Условный Тестович") }],
+  };
+  const rows = [
+    ...rows21.filter((r) => r.id !== 8),
+    visit21(41, "", "2026-12-14", "Наблюдатель Один Тестович", { teacher_name: "Teacher Latin Spelling" }),
+    visit21(42, "", "2026-12-15", "Наблюдатель Один Тестович", { teacher_name: "Практикант Условный Тестович", department_id: "d" }),
+    visit21(43, "", "2026-12-16", "Наблюдатель Один Тестович", { teacher_name: "Незнакомый Учитель Тестович", department_id: "d" }),
+  ];
+  const report = buildLessonReport(rows, formAll, dir, at12);
+  // Не сотрудник исчезает из всех итогов: нет ни уроков, ни строки учителя.
+  assert.ok(!report.visits.some((v) => v.id === 42));
+  assert.ok(!report.teachers.some((t) => t.name.startsWith("Практикант")));
+  const book = departmentPeriodWorkbook({ report, directory: dir, department: "Кафедра математики", from: "2026-11-09", to: "2027-01-10" });
+  const sheet = (name: string) => book.sheets.find((s) => s.name === name)!.rows;
+  // Латинское написание склеено с записью: очный урок засчитан, одна строка, в «Не посещены» нет.
+  assert.equal(book.summary.visited, 3);
+  assert.equal(book.summary.total, 3);
+  assert.deepEqual(sheet("Не посещены").slice(1), []);
+  assert.equal(sheet("Итоги учителей").filter((r) => r[0] === "Учитель Онлайн Тестович").length, 1);
+  assert.ok(!JSON.stringify(book.sheets).includes("Практикант"));
+  // «Нет в справочнике»: только незнакомое написание, как записано.
+  assert.deepEqual(unmatchedTeacherVisits(report.visits).map((v) => [v.date, v.teacherWritten, v.visitor]), [
+    ["2026-12-16", "Незнакомый Учитель Тестович", "Наблюдатель Один Тестович"],
+  ]);
+});
+
+test("справочник 21.12 в seed: охват 165, у трёх записей Международного департамента есть склейки, список не сотрудников хранится хешами", () => {
+  const full = JSON.parse(readFileSync(new URL("./defaultSeed.json", import.meta.url), "utf8")) as { directory: LessonVisitDirectory };
+  const d = full.directory;
+  for (const id of ["teacher_146", "teacher_147", "teacher_168"]) {
+    assert.equal(d.teachers.find((t) => t.id === id)?.departmentId, "dept_9");
+    assert.ok((d.teacherAliases || []).filter((a) => a.teacherId === id).length >= 2);
+  }
+  assert.ok((d.nonStaff || []).length >= 5);
+  assert.ok((d.nonStaff || []).every((n) => /^[0-9a-f]{16}$/.test(n.key) && Object.keys(n).length === 1));
+  const backend = JSON.parse(readFileSync(new URL("../../../../backend/functions/data/visit-checklist-default-seed.json", import.meta.url), "utf8"));
+  assert.deepEqual(backend.directory, d);
 });

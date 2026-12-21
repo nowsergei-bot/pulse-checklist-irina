@@ -89,6 +89,7 @@ function loadSeedDirectory() {
     teachers: Array.isArray(dir.teachers) ? dir.teachers : [],
     retiredTeachers: Array.isArray(dir.retiredTeachers) ? dir.retiredTeachers : [],
     teacherAliases: Array.isArray(dir.teacherAliases) ? dir.teacherAliases : [],
+    nonStaff: Array.isArray(dir.nonStaff) ? dir.nonStaff : [],
   };
 }
 

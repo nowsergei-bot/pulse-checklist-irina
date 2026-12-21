@@ -3221,9 +3221,26 @@ export function departmentPeriodWorkbook(p: {
   ];
 
   const supportByKey = new Map(support.map((t) => [t.key, t]));
+  // «Статус» (Ира, 21.12.2026): почему строк в «Итогах учителей» больше, чем «Посещено».
+  const excludedDepartments = new Set(COVERAGE_EXCLUDED_DEPARTMENT_IDS);
+  const departmentLabel = (id: string) =>
+    (directory.departments.find((d) => d.id === id)?.name || "").replace(/^кафедра\s+/i, "").toLocaleLowerCase("ru");
+  const rosterStatus = new Map<string, string>();
+  for (const t of directory.retiredTeachers || []) rosterStatus.set(reportPersonKey(t.name), "выбыл");
+  for (const t of directory.teachers)
+    rosterStatus.set(
+      reportPersonKey(t.name),
+      excludedDepartments.has(t.departmentId)
+        ? `не в охвате (${departmentLabel(t.departmentId)})`
+        : t.coverage === false
+          ? "не в охвате"
+          : "",
+    );
+  const statusOf = (key: string) => rosterStatus.get(key) ?? "нет в справочнике";
   const sheet3: XlsxCell[][] = [
     [
       "ФИО",
+      "Статус",
       "Уроков",
       "Средний итог",
       "Уровень по баллам",
@@ -3243,6 +3260,7 @@ export function departmentPeriodWorkbook(p: {
         const s = supportByKey.get(t.key);
         return [
           t.name,
+          statusOf(t.key),
           own.length,
           avg == null ? "нет полного итога" : percentCell(avg),
           avg == null ? "нет оценки" : LEVELS[levelIndex(avg)],
@@ -3337,4 +3355,11 @@ export function departmentPeriodWorkbook(p: {
       { name: "Онлайн-уроки", rows: sheet8 },
     ],
   };
+}
+
+/** Лист «Нет в справочнике» общей выгрузки: наблюдения, где учитель не нашёлся в справочнике (не сотрудники уже убраны). */
+export function unmatchedTeacherVisits(visits: ReportVisit[]): ReportVisit[] {
+  return visits
+    .filter((v) => !v.self && v.inDirectory === false)
+    .sort((a, b) => a.date.localeCompare(b.date) || (a.teacherWritten || a.teacher).localeCompare(b.teacherWritten || b.teacher, "ru"));
 }

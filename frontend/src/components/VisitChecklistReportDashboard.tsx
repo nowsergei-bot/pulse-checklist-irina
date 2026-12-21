@@ -69,6 +69,7 @@ import {
   UNIT_FILTER_NOT_DEFINED,
   UNIT_NOT_DEFINED,
   ATTENTION_GROUP_NAMES,
+  unmatchedTeacherVisits,
   effectiveLevelIndex,
   lessonAttention,
   LEVEL_LIMIT,
@@ -3532,6 +3533,19 @@ export default function VisitChecklistReportDashboard({
           );
         }
       }
+      // Только для троих (как «Динамика»): уроки, где учитель не нашёлся в справочнике (Ира, 21.12.2026).
+      if (canViewDynamics)
+        sheet(
+          "Нет в справочнике",
+          unmatchedTeacherVisits(report.visits).map((v) => ({
+            ID: v.id,
+            Дата: v.date,
+            "Как записано": v.teacherWritten || v.teacher,
+            Кафедра: v.department,
+            Наблюдатель: v.visitor,
+            Формат: v.online ? "Онлайн" : "Очно",
+          })),
+        );
       XLSX.writeFile(book, "Пульс_аналитика.xlsx");
     } catch (error) {
       setExportError(

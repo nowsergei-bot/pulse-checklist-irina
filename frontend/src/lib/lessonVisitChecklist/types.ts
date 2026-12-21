@@ -63,6 +63,8 @@ export interface LessonVisitDirectory {
   retiredTeachers?: LessonVisitTeacher[];
   /** Прежние написания ФИО (хеш) → запись справочника; применяет сервер. */
   teacherAliases?: { key: string; teacherId: string }[];
+  /** Не сотрудники гимназии (хеш написания ФИО, как в teacherAliases): их уроки не входят в итоги. */
+  nonStaff?: { key: string }[];
 }
 
 export interface LessonVisitChecklistConfig {
@@ -155,6 +157,7 @@ export function withSeedRoster(source: LessonVisitDirectory | null | undefined):
     teachers: seed.teachers,
     retiredTeachers: seed.retiredTeachers || [],
     teacherAliases: seed.teacherAliases || [],
+    nonStaff: seed.nonStaff || [],
   };
 }
 

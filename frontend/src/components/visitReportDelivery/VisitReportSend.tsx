@@ -12,6 +12,7 @@ import {
   type LessonReportsSection,
 } from '../../api/visitReportDelivery';
 import { buildLessonReport, reportPersonKey, type ReportVisit } from '../../lib/lessonVisitChecklist/visitChecklistReport';
+import { withSeedRoster } from '../../lib/lessonVisitChecklist/types';
 import {
   COVERAGE_EXCLUDED_DEPARTMENT_IDS,
   departmentExportPeriod,
@@ -103,7 +104,8 @@ export function DepartmentLessonReports() {
 
   const rows = useMemo<Row[]>(() => {
     if (!section) return [];
-    const report = buildLessonReport(section.responses, section.checklist, section.directory);
+    // Справочник как в аналитике (seed): склейки написаний и «не сотрудники» действуют и здесь.
+    const report = buildLessonReport(section.responses, section.checklist, withSeedRoster(section.directory));
     const teacherIdByKey = new Map(
       [...section.directory.teachers, ...(section.directory.retiredTeachers || [])].map((t) => [reportPersonKey(t.name), String(t.id)] as const),
     );
@@ -508,11 +510,12 @@ const XLSX_TYPE = 'application/vnd.openxmlformats-officedocument.spreadsheetml.s
 
 /** Книга кафедры за период из данных раздела (данные одной кафедры сервер отдаёт только тому, кому она открыта). */
 async function departmentWorkbookBuffer(data: LessonReportsSection, departmentId: string, from: string, to: string) {
-  const name = data.directory.departments.find((d) => d.id === departmentId)?.name || '';
-  const report = buildLessonReport(data.responses, data.checklist, data.directory);
+  const directory = withSeedRoster(data.directory);
+  const name = directory.departments.find((d) => d.id === departmentId)?.name || '';
+  const report = buildLessonReport(data.responses, data.checklist, directory);
   const book = departmentPeriodWorkbook({
     report,
-    directory: data.directory,
+    directory,
     department: name,
     from,
     to,
