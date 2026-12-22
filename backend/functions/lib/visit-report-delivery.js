@@ -346,6 +346,91 @@ function sanitizeTeacherLessonReport(snapshot, { format, observerNames = [], tea
 
 /* ── Доступ, справочник и учётные записи ── */
 
+/**
+ * Руководитель кафедры назначается двумя способами: связь «руководитель» (pulse_v3.leaders) и право на кафедру
+ * в pulse_visit_report_grants (в том числе из назначения доступа в кабинете). Раздел учитывает оба;
+ * право только на отдельный урок кафедру не открывает. Нет таблицы: только связи «руководитель».
+ */
+const DEPARTMENT_GRANT_ACTIONS = ['view', 'export', 'send'];
+async function explicitDepartmentGrants(db, userId) {
+  try {
+    const rows = (
+      await db.query(
+        `SELECT DISTINCT department_id FROM pulse_visit_report_grants
+         WHERE user_id = $1 AND action = ANY($2::text[]) AND department_id IS NOT NULL AND lesson_id IS NULL
+           AND valid_from <= now() AND (valid_until IS NULL OR valid_until > now())`,
+        [userId, DEPARTMENT_GRANT_ACTIONS],
+      )
+    ).rows;
+    return rows.map((r) => ({ department_id: String(r.department_id), lesson_id: null }));
+  } catch (err) {
+    if (err && err.code !== '42P01') console.warn('department grants unavailable', err.code || (err instanceof Error ? err.message : err));
+    return [];
+  }
+}
+async function departmentLeaderIds(db, project, departmentId, today) {
+  const config = (project && project.state_json && project.state_json.pulse_v3) || {};
+  const toFormId = await departmentIdResolver(db, project);
+  const ids = new Set(
+    (config.leaders || [])
+      .filter((l) => toFormId(l.department_id) === String(departmentId) && l.valid_from && l.valid_from <= today && (!l.valid_until || l.valid_until > today))
+      .map((l) => Number(l.user_id))
+      .filter(Number.isFinite),
+  );
+  try {
+    const rows = (
+      await db.query(
+        `SELECT DISTINCT user_id, department_id FROM pulse_visit_report_grants
+         WHERE action = ANY($1::text[]) AND department_id IS NOT NULL AND lesson_id IS NULL
+           AND valid_from <= now() AND (valid_until IS NULL OR valid_until > now())`,
+        [DEPARTMENT_GRANT_ACTIONS],
+      )
+    ).rows;
+    for (const r of rows) if (toFormId(r.department_id) === String(departmentId) && Number.isFinite(Number(r.user_id))) ids.add(Number(r.user_id));
+  } catch {
+    /* нет таблицы прав: только связи «руководитель» */
+  }
+  return [...ids];
+}
+
+/**
+ * Экран «Связи пользователей с кафедрами» берёт кафедры из справочника, сохранённого в базе (и связей уроков v3),
+ * а раздел и аналитика считают по справочнику формы (seed). Номера кафедр там могут различаться,
+ * поэтому кафедру назначения сопоставляем с кафедрой формы по номеру, а если номера нет, по названию.
+ */
+const departmentNameKey = (s) => collapse(s).toLocaleLowerCase('ru').replace(/ё/g, 'е');
+/** Названия, которые в справочнике базы отличаются от формы (Ира, 22.12.2026). */
+const DEPARTMENT_NAME_ALIASES = { 'кафедра искусства и технологии': 'кафедра искусства и культуры' };
+const departmentFormKey = (s) => {
+  const key = departmentNameKey(s);
+  return DEPARTMENT_NAME_ALIASES[key] || key;
+};
+async function departmentIdResolver(db, project) {
+  const { resolvePublicLessonVisitDirectory } = require('./lesson-visit-checklist');
+  const formDepartments = (resolvePublicLessonVisitDirectory(null).departments || []).map((d) => ({ id: String(d.id), key: departmentNameKey(d.name) }));
+  const formIds = new Set(formDepartments.map((d) => d.id));
+  const byName = new Map(formDepartments.map((d) => [d.key, d.id]));
+  const savedNames = new Map();
+  const saved = (project && project.state_json && project.state_json.draft && project.state_json.draft.directory) || {};
+  for (const d of Array.isArray(saved.departments) ? saved.departments : []) {
+    if (d && d.id != null) savedNames.set(String(d.id), d.name || d.label || '');
+  }
+  try {
+    const rows = (
+      await db.query(`SELECT DISTINCT department_id, metadata->>'department' AS label FROM pulse_visit_report_lesson_bindings WHERE department_id IS NOT NULL`)
+    ).rows;
+    for (const r of rows) if (!savedNames.has(String(r.department_id)) && r.label) savedNames.set(String(r.department_id), r.label);
+  } catch {
+    /* нет таблицы связей уроков */
+  }
+  return (rawId) => {
+    const id = String(rawId == null ? '' : rawId);
+    if (!id) return '';
+    if (formIds.has(id)) return id;
+    return byName.get(departmentFormKey(savedNames.get(id) || id)) || id;
+  };
+}
+
 async function lessonReportContext(pool, actor, viaAdminKey) {
   const { resolveDefaultSharedProject } = require('./visit-checklist-cloud-snapshot');
   const { activeLeaderGrants } = require('./visit-checklist-department-access');
@@ -353,7 +438,11 @@ async function lessonReportContext(pool, actor, viaAdminKey) {
   const project = await resolveDefaultSharedProject(pool);
   if (!project) throw problem(404, 'Нет общего проекта чек-листа');
   const config = (project.state_json && project.state_json.pulse_v3) || {};
-  const grants = actor && actor.id != null ? activeLeaderGrants(config, actor.id, 'send') : [];
+  const toFormId = await departmentIdResolver(pool, project);
+  const grants = (actor && actor.id != null
+    ? [...activeLeaderGrants(config, actor.id, 'send'), ...(await explicitDepartmentGrants(pool, actor.id))]
+    : []
+  ).map((g) => ({ ...g, department_id: toFormId(g.department_id) }));
   const access = lessonReportsAccess(actor, viaAdminKey, grants);
   return { project, access };
 }
@@ -763,16 +852,8 @@ async function notifyLessonReportLeaders(pool, projectRow, general, directory) {
   try {
     const info = responseLessonInfo(general, directory);
     if (info.self || !info.departmentId || !info.date) return 0;
-    const config = (projectRow && projectRow.state_json && projectRow.state_json.pulse_v3) || {};
     const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Moscow', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
-    const leaderIds = [
-      ...new Set(
-        (config.leaders || [])
-          .filter((l) => String(l.department_id) === String(info.departmentId) && l.valid_from && l.valid_from <= today && (!l.valid_until || l.valid_until > today))
-          .map((l) => Number(l.user_id))
-          .filter(Number.isFinite),
-      ),
-    ];
+    const leaderIds = await departmentLeaderIds(pool, projectRow, info.departmentId, today);
     if (!leaderIds.length) return 0;
     const users = (await pool.query('SELECT id, email FROM users WHERE id = ANY($1::int[])', [leaderIds])).rows;
     const lessonRef = [info.teacherId || info.teacherKey, info.date, personKey(info.subject), personKey(info.className)].join('|');

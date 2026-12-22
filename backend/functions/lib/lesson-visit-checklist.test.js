@@ -537,15 +537,16 @@ const person = (key) => {
 };
 const leaderA = { id: 501, email: 'leader-a@example.test', display_name: 'Руководитель А', permissions: [] };
 const leaderB = { id: 502, email: 'leader-b@example.test', display_name: 'Руководитель Б', permissions: [] };
+const leaderC = { id: 504, email: 'leader-c@example.test', display_name: 'Руководитель В', permissions: [] };
 const deputy = { id: 503, email: 'deputy@example.test', display_name: 'Заместитель', permissions: ['*', 'pulse.analytics.all'] };
 const teacherUserA = { id: 601, email: 'teacher-a@example.test', display_name: teacherA.name, permissions: [] };
 const teacherUserB = { id: 602, email: 'teacher-b@example.test', display_name: teacherB.name, permissions: [] };
 
-function world({ linkTeacherA = true } = {}) {
+function world({ linkTeacherA = true, grants = [], leaders = null, savedDepartments = [] } = {}) {
   const today = '2026-09-01';
   const project = {
     id: 7, title: 'Чек-лист', user_id: null, form_token: 'main',
-    state_json: { draft: { checklist: null }, pulse_v3: { leaders: [
+    state_json: { draft: { checklist: null, directory: { departments: savedDepartments } }, pulse_v3: { leaders: leaders || [
       { user_id: '501', department_id: teacherA.departmentId, valid_from: today, valid_until: null },
       { user_id: '502', department_id: teacherB.departmentId, valid_from: today, valid_until: null },
     ] } },
@@ -557,7 +558,7 @@ function world({ linkTeacherA = true } = {}) {
     { id: 21, answers_json: { general: general(teacherB, observers[2]), answers: {} }, created_at: '2026-12-02T10:00:00Z' },
     { id: 13, answers_json: { general: general(teacherA, observers[0], { visit_format: 'Самоанализ' }), answers: {} }, created_at: '2026-12-02T11:00:00Z' },
   ];
-  const users = [leaderA, leaderB, deputy, teacherUserB, ...(linkTeacherA ? [teacherUserA] : [])];
+  const users = [leaderA, leaderB, leaderC, deputy, teacherUserB, ...(linkTeacherA ? [teacherUserA] : [])];
   const cards = new Map();
   const notices = [];
   const pool = {
@@ -566,6 +567,14 @@ function world({ linkTeacherA = true } = {}) {
       if (/^(BEGIN|COMMIT|ROLLBACK)/.test(q)) return { rows: [] };
       if (/FROM lesson_visit_responses WHERE project_id = \$1 AND id = ANY/.test(q)) return { rows: responses.filter((r) => params[1].includes(r.id)) };
       if (/FROM lesson_visit_responses WHERE project_id = \$1/.test(q)) return { rows: responses };
+      // Права на кафедру из pulse_visit_report_grants (активность по датам проверяет сам запрос).
+      if (/SELECT DISTINCT department_id FROM pulse_visit_report_grants/.test(q)) {
+        return { rows: grants.filter((g) => g.user_id === params[0] && params[1].includes(g.action) && g.department_id && !g.lesson_id).map((g) => ({ department_id: g.department_id })) };
+      }
+      if (/SELECT DISTINCT user_id, department_id FROM pulse_visit_report_grants/.test(q)) {
+        return { rows: grants.filter((g) => g.department_id && params[0].includes(g.action) && !g.lesson_id).map((g) => ({ user_id: g.user_id, department_id: g.department_id })) };
+      }
+      if (/FROM pulse_visit_report_lesson_bindings/.test(q)) return { rows: [] };
       if (/FROM users WHERE id = ANY/.test(q)) return { rows: users.filter((u) => params[0].includes(u.id)) };
       if (/FROM users/.test(q)) return { rows: users };
       if (/FROM job_description_staff/.test(q)) return { rows: [] };
@@ -834,6 +843,47 @@ test('lesson reports: department head gets one Pulse notice per lesson, self-ana
     assert.equal(await delivery.notifyLessonReportLeaders(w.pool, w.project, w.responses[3].answers_json.general, directory), 0);
     assert.equal(w.notices.length, 1);
     assert.equal(w.notices[0].email, leaderA.email);
+  });
+});
+
+test('lesson reports: руководитель, назначенный правом на кафедру (без связи «руководитель»), открывает раздел и получает уведомление', async () => {
+  const grants = [
+    { user_id: 504, action: 'view', department_id: teacherB.departmentId, lesson_id: null },
+    { user_id: 504, action: 'send', department_id: teacherA.departmentId, lesson_id: 'lesson:x' }, // право на один урок кафедру не открывает
+  ];
+  await withWorld({ grants }, async (w) => {
+    const sec = await delivery.readLessonReportsSection(w.pool, leaderC, false, deps());
+    assert.deepEqual(sec.responses.map((r) => r.id), [21]);
+    assert.equal(sec.access.canSend, true);
+    assert.deepEqual(await delivery.lessonReportsMenuAccess(w.pool, leaderC, false), { allowed: true, all: false });
+    const directory = require('../lesson-visit-projects').normalizeDraft(w.project).directory;
+    await delivery.notifyLessonReportLeaders(w.pool, w.project, w.responses[2].answers_json.general, directory);
+    assert.deepEqual(w.notices.map((n) => n.email).sort(), [leaderB.email, leaderC.email].sort());
+  });
+  await withWorld({}, async (w) => {
+    assert.deepEqual(await delivery.lessonReportsMenuAccess(w.pool, leaderC, false), { allowed: false, all: false });
+  });
+});
+
+test('lesson reports: кафедра назначения с другим номером в справочнике базы находится по названию', async () => {
+  const deptB = seed.departments.find((d) => d.id === teacherB.departmentId);
+  const leaders = [{ user_id: '504', department_id: 'db-dept-42', valid_from: '2026-09-01', valid_until: null }];
+  await withWorld({ leaders, savedDepartments: [{ id: 'db-dept-42', name: ` ${deptB.name.toUpperCase()} ` }] }, async (w) => {
+    const sec = await delivery.readLessonReportsSection(w.pool, leaderC, false, deps());
+    assert.deepEqual(sec.responses.map((r) => r.id), [21]);
+    const directory = require('../lesson-visit-projects').normalizeDraft(w.project).directory;
+    await delivery.notifyLessonReportLeaders(w.pool, w.project, w.responses[2].answers_json.general, directory);
+    assert.deepEqual(w.notices.map((n) => n.email), [leaderC.email]);
+  });
+  // «Кафедра искусства и технологии» в базе = «Кафедра искусства и культуры» в форме.
+  const arts = seed.departments.find((d) => /искусства и культуры/i.test(d.name));
+  await withWorld({ leaders, savedDepartments: [{ id: 'db-dept-42', name: 'Кафедра искусства и технологии' }] }, async (w) => {
+    const ctx = await delivery.readLessonReportsSection(w.pool, leaderC, false, deps());
+    assert.deepEqual(ctx.access.departments, [arts.id]);
+  });
+  // Кафедры с таким названием в форме нет: чужие уроки не открываются.
+  await withWorld({ leaders, savedDepartments: [{ id: 'db-dept-42', name: 'Несуществующая кафедра' }] }, async (w) => {
+    assert.deepEqual((await delivery.readLessonReportsSection(w.pool, leaderC, false, deps())).responses, []);
   });
 });
 
