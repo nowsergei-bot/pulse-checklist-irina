@@ -1,0 +1,44 @@
+/* Кабинет учителя PROspeaking. Общие кнопки, таблицы и карточки берутся из monitoring.css. */
+.ps-card { display: flex; flex-direction: column; gap: 0.25rem; color: inherit; text-decoration: none; }
+.ps-card:hover { border-color: rgba(127, 10, 16, 0.45); }
+.ps-card:focus-visible, .ps-link:focus-visible, .ps-crumbs a:focus-visible { outline: 2px solid #7f0a10; outline-offset: 2px; }
+.ps-crumbs { display: flex; flex-wrap: wrap; gap: 0.2rem; margin-bottom: 0.6rem; font-size: 0.88rem; color: var(--mon-muted); }
+.ps-crumbs > span + span::before { content: '/'; margin: 0 0.35rem; }
+.ps-crumbs a, .ps-link { color: #7f0a10; font-weight: 600; text-decoration: none; }
+.ps-crumbs a:hover, .ps-link:hover { text-decoration: underline; }
+.ps-table .mon-num { width: 6rem; }
+.ps-idle { color: var(--mon-muted); }
+.ps-meta { margin: 0 0 1rem; }
+.ps-meta .mon-muted { margin-left: 0.4rem; }
+.ps-switch { margin: 0 0 1rem; }
+.ps-answers { margin: 0; padding: 0; list-style: none; border-top: 1px solid var(--mon-line); }
+.ps-answer { display: grid; grid-template-columns: minmax(15rem, 20rem) minmax(0, 1fr); gap: 0.8rem 2rem; align-items: start; padding: 1.1rem 0; border-bottom: 1px solid var(--mon-line); }
+/* Запись остаётся на виду, пока учитель прокручивает длинное задание. */
+.ps-answer__sound { position: sticky; top: 1rem; min-width: 0; }
+.ps-answer__n { display: block; font-size: 1.05rem; font-weight: 700; }
+.ps-answer__play { margin-top: 0.6rem; }
+.ps-audio { display: block; width: 100%; max-width: 30rem; height: 2.75rem; }
+.ps-task { min-width: 0; max-width: 42rem; line-height: 1.5; overflow-wrap: anywhere; }
+.ps-task p { margin: 0 0 0.7rem; }
+.ps-task__lead { font-weight: 600; }
+.ps-task__lead, .ps-task__text { white-space: pre-line; }
+.ps-task__list { margin: 0 0 0.8rem; padding-left: 1.4rem; }
+.ps-images { display: grid; grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr)); gap: 0.8rem; margin-bottom: 0.6rem; }
+.ps-image img { display: block; width: 100%; height: auto; border: 1px solid var(--mon-line); border-radius: 6px; }
+.ps-voices { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+.ps-voice { display: flex; flex: 1 1 100%; align-items: center; gap: 0.7rem; }
+.ps-voice > span { flex: 0 0 auto; font-weight: 700; }
+.ps-voice .ps-audio { flex: 1 1 auto; min-width: 0; }
+.mon-title.ps-more, .mon-btn.ps-more { margin-top: 1.6rem; }
+.ps-play { display: flex; flex-wrap: wrap; align-items: center; gap: 0.7rem; }
+.ps-none { color: var(--mon-muted); }
+.ps-h3 { margin: 1.6rem 0 0.5rem; font-size: 1.05rem; }
+.ps-picks, .ps-search { display: flex; flex-wrap: wrap; gap: 0.4rem; }
+.ps-picks:not(:empty) + .ps-search { margin-top: 0.5rem; }
+.ps-search .mon-input { min-width: 0; width: 15rem; max-width: 100%; }
+.ps-rejected { margin: 0.2rem 0; }
+@media (max-width: 640px) {
+  .ps-answer { grid-template-columns: minmax(0, 1fr); }
+  .ps-answer__sound { position: static; }
+  .ps-table { display: block; overflow-x: auto; }
+}

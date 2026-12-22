@@ -4,6 +4,7 @@ import AnalyticsPage from './AnalyticsPage';
 import CabinetDirectoryPage from './CabinetDirectoryPage';
 import DashboardPage from './DashboardPage';
 import ProgressPage from './ProgressPage';
+import ProspeakingPage from './ProspeakingPage';
 import RolesPage from './RolesPage';
 import RostersPage from './RostersPage';
 import SchemaPage from './SchemaPage';
@@ -16,7 +17,7 @@ import { paletteCss } from './palette';
 
 const BASE = '/cabinet/monitoring';
 
-type Me = { full_name?: string; roles: string[]; capabilities: { manage: boolean; seeAnalytics?: boolean; editOwnGroups?: boolean; editAnyGroup?: boolean } };
+type Me = { full_name?: string; roles: string[]; prospeaking?: { groups: boolean; admin: boolean } | null; capabilities: { manage: boolean; seeAnalytics?: boolean; editOwnGroups?: boolean; editAnyGroup?: boolean } };
 
 // Все /cabinet/monitoring/* обслуживаются здесь.
 export default function MonitoringPage() {
@@ -43,14 +44,18 @@ export default function MonitoringPage() {
   if (seeAnalytics && !manage) tabs.push({ path: '/analytics', label: 'Аналитика' });
   if (seeProgress && !manage) tabs.push({ path: '/progress', label: 'Динамика' });
   if (manage) tabs.push({ path: '/specs', label: 'Спецификации' }, { path: '/rosters', label: 'Составы групп' }, { path: '/roles', label: 'Роли' }, { path: '/analytics', label: 'Аналитика' }, { path: '/progress', label: 'Динамика' }, { path: '/directory', label: 'Кабинеты' });
+  // PROspeaking: вкладка есть, только если раздел включён на сервере. Учителю его группы, data_admin все группы и проверка совпадений.
+  const ps = me?.prospeaking?.groups ? me.prospeaking : null;
+  if (ps) tabs.push({ path: '/prospeaking', label: 'PROspeaking' });
   const workMatch = sub.match(/^\/works\/(\d+)$/);
   const sheetMatch = sub.match(/^\/works\/(\d+)\/groups\/(\d+)$/);
-  const current = sub.startsWith('/works') ? worksPath : sub;
+  const current = sub.startsWith('/works') ? worksPath : sub.startsWith('/prospeaking') ? '/prospeaking' : sub;
 
   let content;
   if (error) content = <p className="mon-err" role="alert">{error}</p>;
   else if (!me) content = <p className="mon-note">Проверяем доступ…</p>;
   else if (sub === dashboardPath && seeAnalytics) content = <DashboardPage />;
+  else if (ps && (sub === '/prospeaking' || sub.startsWith('/prospeaking/'))) content = <ProspeakingPage base={BASE} sub={sub} access={ps} />;
   else if (sub === '/analytics' && seeAnalytics) content = <AnalyticsPage manage={manage} />;
   else if (sub === '/progress' && seeProgress) content = <ProgressPage manage={manage} />;
   else if (sub === '/directory' && manage) content = <CabinetDirectoryPage />;

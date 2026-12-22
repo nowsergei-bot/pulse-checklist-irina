@@ -16,6 +16,7 @@ const groupTeachers = require('./group-teachers.cjs');
 const { analytics, riskList } = require('./analytics.cjs');
 const progress = require('./progress.cjs');
 const dashboard = require('./dashboard.cjs');
+const prospeaking = require('./prospeaking/index.cjs');
 
 function parseBody(body) {
   if (body === null || body === undefined || body === '') return {};
@@ -38,12 +39,19 @@ module.exports = async function route({ path, method, query, body, user, db, fil
   if (path === '/directory/cabinets') return require('./cabinet-directory.cjs').directory({ db, user, method, query });
 
   if (path === '/me' && method === 'GET') {
-    return { status: 200, body: { full_name: user && user.full_name, roles: visibleRoles(own, caps.manage), capabilities: caps } };
+    return { status: 200, body: { full_name: user && user.full_name, roles: visibleRoles(own, caps.manage), capabilities: caps, prospeaking: prospeaking.visible(caps) } };
   }
   if (path === '/' || path === '/ping') {
     if (method !== 'GET') return { status: 405, body: { error: 'method_not_allowed' } };
     const result = await db.query('SELECT count(DISTINCT id)::integer AS count FROM pulse_read.students');
     return { status: 200, body: { students: result.rows[0].count } };
+  }
+
+  // Кабинет учителя PROspeaking: права на группу и запись проверяет prospeaking/index.cjs в каждом запросе.
+  if (path === '/prospeaking' || path.startsWith('/prospeaking/')) {
+    const data = method === 'POST' ? parseBody(body) : {};
+    if (!data) return { status: 400, body: { error: 'bad_request' } };
+    return prospeaking.route({ db, user, userId, caps, path: path.slice('/prospeaking'.length), method, data });
   }
 
   if (path === '/works' && method === 'GET') return works.listWorks(db, userId, caps);
