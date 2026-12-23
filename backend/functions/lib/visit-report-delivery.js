@@ -431,19 +431,51 @@ async function departmentIdResolver(db, project) {
   };
 }
 
-async function lessonReportContext(pool, actor, viaAdminKey) {
-  const { resolveDefaultSharedProject } = require('./visit-checklist-cloud-snapshot');
+/** Раздел закрыт: так пишет и сервер, и страница по прямой ссылке (ТЗ 1, 23.12.2026). */
+const SECTION_CLOSED_MESSAGE = 'Раздел пока недоступен. Доступ назначает И.С. Костюкович';
+
+/** Кафедры формы (dept_0 …): их выбирает экран «Доступ к разделам». */
+function formDepartments() {
+  const { resolvePublicLessonVisitDirectory } = require('./lesson-visit-checklist');
+  return (resolvePublicLessonVisitDirectory(null).departments || []).map((d) => ({ id: String(d.id), name: collapse(d.name) }));
+}
+
+/** Записи экрана «Доступ к разделам» из state_json проекта (нет или не читается: пусто, как раньше). */
+function projectSectionAccess(project) {
+  const { normalizeSectionAccess } = require('./visit-checklist-analytics-access');
+  try {
+    return normalizeSectionAccess(project && project.state_json && project.state_json.sectionAccess);
+  } catch {
+    return normalizeSectionAccess(null);
+  }
+}
+
+/**
+ * Доступ к «Отчётам по урокам кафедры» для сотрудника user: одна функция и для открытия раздела, и для проверки на экране.
+ * Складывает ключи из кода, связи «руководитель», права на кафедру и записи экрана (кафедры, которых нет в форме, не действуют).
+ */
+async function lessonReportAccessFor(db, project, user, viaAdminKey, now = new Date()) {
   const { activeLeaderGrants } = require('./visit-checklist-department-access');
-  const { lessonReportsAccess } = require('./visit-checklist-analytics-access');
-  const project = await resolveDefaultSharedProject(pool);
-  if (!project) throw problem(404, 'Нет общего проекта чек-листа');
+  const { lessonReportsAccess, activeSectionEntries } = require('./visit-checklist-analytics-access');
   const config = (project.state_json && project.state_json.pulse_v3) || {};
-  const toFormId = await departmentIdResolver(pool, project);
-  const grants = (actor && actor.id != null
-    ? [...activeLeaderGrants(config, actor.id, 'send'), ...(await explicitDepartmentGrants(pool, actor.id))]
+  const toFormId = await departmentIdResolver(db, project);
+  const grants = (user && user.id != null
+    ? [...activeLeaderGrants(config, user.id, 'send'), ...(await explicitDepartmentGrants(db, user.id))]
     : []
   ).map((g) => ({ ...g, department_id: toFormId(g.department_id) }));
-  const access = lessonReportsAccess(actor, viaAdminKey, grants);
+  const known = new Set(formDepartments().map((d) => d.id));
+  const entries = (user && user.id != null ? activeSectionEntries(projectSectionAccess(project), user.id, 'department_reports', now) : []).map((e) => ({
+    ...e,
+    departments: e.departments === null ? null : e.departments.filter((id) => known.has(id)),
+  }));
+  return { access: lessonReportsAccess(user, viaAdminKey, grants, entries), grants };
+}
+
+async function lessonReportContext(pool, actor, viaAdminKey) {
+  const { resolveDefaultSharedProject } = require('./visit-checklist-cloud-snapshot');
+  const project = await resolveDefaultSharedProject(pool);
+  if (!project) throw problem(404, 'Нет общего проекта чек-листа');
+  const { access } = await lessonReportAccessFor(pool, project, actor, viaAdminKey);
   return { project, access };
 }
 
@@ -603,7 +635,8 @@ const dateRu = (iso) => (iso ? iso.split('-').reverse().join('.') : '');
  */
 async function readLessonReportsSection(pool, actor, viaAdminKey, deps, opts = {}) {
   const { project, access } = await lessonReportContext(pool, actor, viaAdminKey);
-  if (!access.allowed) throw problem(403, 'Раздел доступен руководителям кафедр');
+  if (!access.allowed) throw problem(403, SECTION_CLOSED_MESSAGE);
+  await touchSectionSeen(pool, project, actor, 'department_reports');
   const { lessonReportsAllowDepartment: allowDepartment } = require('./visit-checklist-analytics-access');
   // «Скачать Excel кафедры за период» (ТЗ 21.12.2026): одна кафедра; чужая кафедра руководителю закрыта (403).
   const only = collapse(opts.department);
@@ -652,7 +685,14 @@ async function readLessonReportsSection(pool, actor, viaAdminKey, deps, opts = {
   return {
     project_id: Number(project.id),
     observerVisits,
-    access: { all: access.all, departments: access.departments, canSend: access.canSend, canSetFormat: access.canSetFormat },
+    access: {
+      all: access.all,
+      departments: access.departments,
+      canSend: access.canSend,
+      sendAll: access.sendAll,
+      sendDepartments: access.sendDepartments,
+      canSetFormat: access.canSetFormat,
+    },
     sendingEnabled: lessonReportSending.enabled === true,
     format: settings.format,
     formatLog: access.canSetFormat ? settings.log : undefined,
@@ -669,7 +709,7 @@ async function markLessonReportViewed(pool, actor, viaAdminKey, body) {
   const { project, access } = await lessonReportContext(pool, actor, viaAdminKey);
   const { lessonReportsAllowDepartment } = require('./visit-checklist-analytics-access');
   const { normalizeDraft } = require('../lesson-visit-projects');
-  if (!access.allowed || !actor || actor.id == null) throw problem(403, 'Раздел доступен руководителям кафедр');
+  if (!access.allowed || !actor || actor.id == null) throw problem(403, SECTION_CLOSED_MESSAGE);
   const lessonKey = validLessonKey(body.lesson_key);
   const { info } = await lessonRowsFor(pool, project.id, normalizeDraft(project).directory, body.response_ids);
   if (!lessonReportsAllowDepartment(access, info.departmentId)) throw problem(403, 'Урок другой кафедры');
@@ -700,7 +740,7 @@ function lessonSummary(info) {
 async function sendLessonReport(pool, actor, viaAdminKey, body) {
   if (lessonReportSending.enabled !== true) throw problem(403, TEACHER_FEEDBACK_SENDING_DISABLED_MESSAGE);
   const { project, access } = await lessonReportContext(pool, actor, viaAdminKey);
-  const { lessonReportsAllowDepartment } = require('./visit-checklist-analytics-access');
+  const { lessonReportsAllowDepartment, lessonReportsCanSendDepartment } = require('./visit-checklist-analytics-access');
   const { normalizeDraft } = require('../lesson-visit-projects');
   if (!access.canSend || !actor || actor.id == null) throw problem(403, 'Отправлять отчёты учителям может руководитель кафедры');
   const lessonKey = validLessonKey(body.lesson_key);
@@ -709,6 +749,7 @@ async function sendLessonReport(pool, actor, viaAdminKey, body) {
   const directory = normalizeDraft(project).directory;
   const { rows, info, observers } = await lessonRowsFor(pool, project.id, directory, body.response_ids);
   if (!lessonReportsAllowDepartment(access, info.departmentId)) throw problem(403, 'Урок другой кафедры');
+  if (!lessonReportsCanSendDepartment(access, info.departmentId)) throw problem(403, 'Отправку учителю по этой кафедре вам не назначали');
   const fingerprint = lessonReportFingerprint(rows);
   return inTransaction(pool, async (tx) => {
     // Формат читается в момент нажатия под блокировкой проекта: переключатель не ломает отправку.
@@ -884,6 +925,288 @@ async function notifyLessonReportLeaders(pool, projectRow, general, directory) {
   }
 }
 
+/* ── «Доступ к разделам» (ТЗ 1, 23.12.2026) ── */
+
+const SECTION_ACCESS_LOG_LIMIT = 500;
+const SEEN_REFRESH_MS = 60 * 60 * 1000;
+
+/** Запись в state_json.sectionAccess: в транзакции, строка проекта FOR UPDATE, меняется только свой ключ (jsonb_set). */
+async function writeSectionAccess(tx, projectId, mutate) {
+  const row = (await tx.query('SELECT state_json FROM lesson_visit_projects WHERE id = $1 FOR UPDATE', [projectId])).rows[0];
+  if (!row) throw problem(404, 'Нет общего проекта чек-листа');
+  const state = projectSectionAccess(row);
+  const result = mutate(state);
+  if (result === false) return { state, result };
+  state.log = state.log.slice(-SECTION_ACCESS_LOG_LIMIT);
+  await tx.query(
+    `UPDATE lesson_visit_projects SET state_json = jsonb_set(COALESCE(state_json, '{}'::jsonb), '{sectionAccess}', $2::jsonb, true) WHERE id = $1`,
+    [projectId, JSON.stringify(state)],
+  );
+  return { state, result };
+}
+
+/** «Последний раз открывал раздел»: не чаще раза в час на сотрудника; ошибка записи раздел не ломает. */
+async function touchSectionSeen(pool, project, actor, sectionId) {
+  if (!actor || actor.id == null) return;
+  const uid = String(Number(actor.id));
+  const last = (projectSectionAccess(project).seen[uid] || {})[sectionId];
+  if (last && Date.now() - Date.parse(last) < SEEN_REFRESH_MS) return;
+  try {
+    await inTransaction(pool, (tx) =>
+      writeSectionAccess(tx, project.id, (state) => {
+        const prev = (state.seen[uid] || {})[sectionId];
+        if (prev && Date.now() - Date.parse(prev) < SEEN_REFRESH_MS) return false;
+        state.seen[uid] = { ...(state.seen[uid] || {}), [sectionId]: new Date().toISOString() };
+        return true;
+      }),
+    );
+  } catch (err) {
+    console.warn('section seen not saved', (err && err.code) || (err instanceof Error ? err.message : err));
+  }
+}
+
+async function usersByIds(db, ids) {
+  const list = [...new Set([...ids].map(Number).filter(Number.isFinite))];
+  if (!list.length) return new Map();
+  const rows = (await db.query('SELECT id, email, display_name FROM users WHERE id = ANY($1::int[])', [list])).rows;
+  return new Map(rows.map((u) => [Number(u.id), { id: Number(u.id), email: collapse(u.email).toLowerCase(), name: collapse(u.display_name) }]));
+}
+
+/** Люди из списков в коде (трое): видят «Отчёты по урокам кафедры» всегда, экраном не отключаются. */
+async function codeListUsers(db) {
+  const { VISIT_CHECKLIST_ANALYTICS_PEOPLE, VISIT_DYNAMICS_PERSON_KEYS } = require('./visit-checklist-analytics-access');
+  const people = VISIT_CHECKLIST_ANALYTICS_PEOPLE.filter((p) => VISIT_DYNAMICS_PERSON_KEYS.includes(p.key));
+  const emails = people.flatMap((p) => p.emails.map((e) => e.toLowerCase()));
+  const rows = (await db.query('SELECT id, email, display_name FROM users WHERE lower(email) = ANY($1::text[])', [emails])).rows;
+  return people.map((p) => {
+    const u = rows.find((r) => p.emails.includes(collapse(r.email).toLowerCase()));
+    return { key: p.key, userId: u ? Number(u.id) : null, name: p.display_name, email: u ? collapse(u.email).toLowerCase() : p.emails[0] };
+  });
+}
+
+/** Прежние назначения руководителей (pulse_v3.leaders и права на кафедру): показываются строкой, здесь не снимаются. */
+async function assignedLeaders(db, project) {
+  const config = (project.state_json && project.state_json.pulse_v3) || {};
+  const toFormId = await departmentIdResolver(db, project);
+  const today = require('./visit-checklist-analytics-access').moscowToday();
+  const byUser = new Map();
+  const add = (userId, departmentId) => {
+    const id = Number(userId);
+    if (!Number.isFinite(id)) return;
+    const set = byUser.get(id) || new Set();
+    set.add(departmentId == null ? '' : toFormId(departmentId));
+    byUser.set(id, set);
+  };
+  for (const l of config.leaders || []) {
+    if (l && l.valid_from && l.valid_from <= today && (!l.valid_until || l.valid_until > today)) add(l.user_id, l.department_id);
+  }
+  try {
+    const rows = (
+      await db.query(
+        `SELECT DISTINCT user_id, department_id FROM pulse_visit_report_grants
+         WHERE action = ANY($1::text[]) AND department_id IS NOT NULL AND lesson_id IS NULL
+           AND valid_from <= now() AND (valid_until IS NULL OR valid_until > now())`,
+        [DEPARTMENT_GRANT_ACTIONS],
+      )
+    ).rows;
+    for (const r of rows) add(r.user_id, r.department_id);
+  } catch {
+    /* нет таблицы прав */
+  }
+  return [...byUser.entries()].map(([userId, set]) => ({ userId, departments: [...set].filter(Boolean) }));
+}
+
+const searchKey = (v) => collapse(v).toLocaleLowerCase('ru').replace(/ё/g, 'е');
+
+/** Поиск сотрудника по фамилии (от двух букв, до 20 результатов): только управляющему. */
+async function searchSectionAccessStaff(db, rawQuery) {
+  const q = searchKey(rawQuery);
+  if (q.length < 2) throw problem(400, 'Введите не меньше двух букв фамилии');
+  if (q.length > 80) throw problem(400, 'Слишком длинный запрос');
+  const like = `%${q.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
+  const rows = (
+    await db.query(
+      `SELECT id, email, display_name FROM users
+       WHERE replace(lower(COALESCE(display_name, '')), 'ё', 'е') LIKE $1 ESCAPE '\\'
+       ORDER BY display_name, id LIMIT 20`,
+      [like],
+    )
+  ).rows;
+  const people = rows.map((u) => ({ id: Number(u.id), name: collapse(u.display_name), email: collapse(u.email).toLowerCase() }));
+  const count = new Map();
+  for (const p of people) count.set(personKey(p.name), (count.get(personKey(p.name)) || 0) + 1);
+  return people.map((p) => ({ ...p, twoAccounts: (count.get(personKey(p.name)) || 0) > 1 }));
+}
+
+/** «Проверка сотрудника»: решение по «Отчётам по урокам кафедры» из той же функции, что открывает раздел. */
+async function checkSectionAccessStaff(db, project, rawUserId) {
+  const { SECTION_ACCESS_SECTIONS, sectionEntryState } = require('./visit-checklist-analytics-access');
+  const userId = Number(rawUserId);
+  if (!Number.isInteger(userId) || userId <= 0) throw problem(400, 'Не выбран сотрудник');
+  const user = (await usersByIds(db, [userId])).get(userId);
+  if (!user) throw problem(404, 'Сотрудник не найден');
+  const state = projectSectionAccess(project);
+  const departments = new Map(formDepartments().map((d) => [d.id, d.name]));
+  const { access } = await lessonReportAccessFor(db, project, { id: user.id, email: user.email, display_name: user.name }, false);
+  const sees = [];
+  const notSees = [];
+  for (const section of SECTION_ACCESS_SECTIONS) {
+    if (section.id === 'department_reports') {
+      if (access.allowed) {
+        const where = access.all ? 'все кафедры' : access.departments.map((id) => departments.get(id) || id).join(', ');
+        sees.push({ section: section.id, title: section.title, detail: access.viewerKey ? 'всегда, список в коде' : where });
+        continue;
+      }
+      const own = state.entries.filter((e) => e.section === section.id && e.userId === userId);
+      const states = own.map((e) => sectionEntryState(e));
+      let reason = 'нет назначения';
+      if (states.includes('active')) reason = 'кафедра не найдена';
+      else if (states.includes('expired')) reason = 'срок закончился';
+      else if (states.includes('pending')) reason = 'срок ещё не начался';
+      notSees.push({ section: section.id, title: section.title, reason });
+      continue;
+    }
+    if (section.link) {
+      notSees.push({ section: section.id, title: section.title, reason: 'доступ настраивается на своём экране', link: section.link });
+      continue;
+    }
+    if (section.modes && state.modes[section.id] === 'all') {
+      sees.push({ section: section.id, title: section.title, detail: 'форма открыта всем' });
+      continue;
+    }
+    notSees.push({ section: section.id, title: section.title, reason: 'проверка этого раздела во втором выпуске' });
+  }
+  return { user, sees, notSees };
+}
+
+/**
+ * GET экрана «Доступ к разделам»: управляющий и двое наблюдающих; остальным 404.
+ * ?q=<фамилия>: поиск сотрудника (только управляющему); ?check=<номер учётной записи>: проверка сотрудника.
+ */
+async function readSectionAccessScreen(pool, actor, viaAdminKey, query = {}) {
+  const { sectionAccessRole, SECTION_ACCESS_SECTIONS, sectionEntryState } = require('./visit-checklist-analytics-access');
+  const { resolveDefaultSharedProject } = require('./visit-checklist-cloud-snapshot');
+  const role = sectionAccessRole(actor, viaAdminKey);
+  if (!role) throw problem(404, 'Not found');
+  if (query.q != null) {
+    if (role !== 'manager') throw problem(403, 'Искать сотрудников может только И.С. Костюкович');
+    return { people: await searchSectionAccessStaff(pool, query.q) };
+  }
+  const project = await resolveDefaultSharedProject(pool);
+  if (!project) throw problem(404, 'Нет общего проекта чек-листа');
+  if (query.check != null) return checkSectionAccessStaff(pool, project, query.check);
+  const state = projectSectionAccess(project);
+  const departments = formDepartments();
+  const shown = state.entries.filter((e) => !e.revokedAt);
+  const assigned = await assignedLeaders(pool, project);
+  const always = await codeListUsers(pool);
+  const ids = new Set([...state.entries.flatMap((e) => [e.userId, e.addedBy, e.revokedBy]), ...state.log.map((l) => l.by), ...assigned.map((a) => a.userId)]);
+  const users = await usersByIds(pool, ids);
+  const who = (id) => (id == null ? null : users.get(Number(id)) || { id: Number(id), name: `Учётная запись ${id}`, email: '' });
+  const seenAt = (userId, sectionId) => (state.seen[String(userId)] || {})[sectionId] || null;
+  const byId = new Map(state.entries.map((e) => [e.id, e]));
+  return {
+    role,
+    sections: SECTION_ACCESS_SECTIONS.map((s) => ({
+      ...s,
+      mode: s.modes ? state.modes[s.id] : null,
+      people: shown.filter((e) => e.section === s.id && sectionEntryState(e) === 'active').length,
+    })),
+    departments,
+    entries: shown.map((e) => ({
+      ...e,
+      state: sectionEntryState(e),
+      user: who(e.userId),
+      addedByName: (who(e.addedBy) || {}).name || null,
+      lastOpened: seenAt(e.userId, e.section),
+    })),
+    always: always.map((p) => ({ section: 'department_reports', ...p, lastOpened: p.userId == null ? null : seenAt(p.userId, 'department_reports') })),
+    assigned: assigned.map((a) => ({ section: 'department_reports', user: who(a.userId), departments: a.departments, lastOpened: seenAt(a.userId, 'department_reports') })),
+    log: state.log
+      .slice(-50)
+      .reverse()
+      .map((l) => {
+        const e = byId.get(l.entryId);
+        return { ...l, byName: (who(l.by) || {}).name || null, section: e ? e.section : null, userName: e ? (who(e.userId) || {}).name : null };
+      }),
+  };
+}
+
+/** PATCH экрана: { action: add | revoke }. Только управляющий; двое наблюдающих 403, остальные 404. */
+async function changeSectionAccess(pool, actor, viaAdminKey, body = {}) {
+  const { sectionAccessRole, SECTION_ACCESS_SECTIONS, moscowToday } = require('./visit-checklist-analytics-access');
+  const { resolveDefaultSharedProject } = require('./visit-checklist-cloud-snapshot');
+  const role = sectionAccessRole(actor, viaAdminKey);
+  if (!role) throw problem(404, 'Not found');
+  if (role !== 'manager' || !actor || actor.id == null) throw problem(403, 'Менять доступ может только И.С. Костюкович');
+  const project = await resolveDefaultSharedProject(pool);
+  if (!project) throw problem(404, 'Нет общего проекта чек-листа');
+  const at = new Date().toISOString();
+  const by = Number(actor.id);
+  if (body.action === 'add') {
+    const section = SECTION_ACCESS_SECTIONS.find((s) => s.id === body.section);
+    if (!section) throw problem(400, 'Неизвестный раздел');
+    if (!section.configurable) throw problem(400, 'Этот раздел настраивается во втором выпуске');
+    const right = oneOf(body.right, (section.rights || []).map((r) => r.id));
+    if (!right) throw problem(400, 'Неизвестное право');
+    const userId = Number(body.user_id);
+    if (!Number.isInteger(userId) || userId <= 0) throw problem(400, 'Не выбран сотрудник');
+    if (!(await usersByIds(pool, [userId])).has(userId)) throw problem(404, 'Сотрудник не найден');
+    let departments = [];
+    if (section.departments) {
+      if (body.all_departments === true) departments = null;
+      else {
+        const known = new Set(formDepartments().map((d) => d.id));
+        departments = [...new Set((Array.isArray(body.departments) ? body.departments : []).map((d) => collapse(d)).filter(Boolean))];
+        if (!departments.length) throw problem(400, 'Выберите кафедры или «Все кафедры»');
+        if (departments.some((d) => !known.has(d))) throw problem(400, 'Кафедра не найдена');
+      }
+    }
+    let until = null;
+    if (body.until != null && body.until !== '') {
+      until = typeof body.until === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(body.until) ? body.until : null;
+      if (!until) throw problem(400, 'Неверная дата окончания');
+      if (until < moscowToday()) throw problem(400, 'Дата окончания уже прошла');
+    }
+    const entry = { id: randomUUID(), section: section.id, right, userId, departments, from: at, until, addedBy: by, addedAt: at, revokedBy: null, revokedAt: null };
+    await inTransaction(pool, (tx) =>
+      writeSectionAccess(tx, project.id, (state) => {
+        state.entries.push(entry);
+        state.log.push({ at, by, action: 'add', entryId: entry.id });
+        return true;
+      }),
+    );
+    return { ok: true, entry };
+  }
+  if (body.action === 'revoke') {
+    const entryId = typeof body.entry_id === 'string' ? body.entry_id : '';
+    const { result } = await inTransaction(pool, (tx) =>
+      writeSectionAccess(tx, project.id, (state) => {
+        const entry = state.entries.find((e) => e.id === entryId && !e.revokedAt);
+        if (!entry) return false;
+        entry.revokedAt = at;
+        entry.revokedBy = by;
+        state.log.push({ at, by, action: 'revoke', entryId });
+        return true;
+      }),
+    );
+    if (result === false) throw problem(404, 'Запись не найдена или уже снята');
+    return { ok: true };
+  }
+  throw problem(400, 'Неизвестное действие');
+}
+
+/** «Мои разделы» для меню чек-листа: один ответ на все пункты, с номером учётной записи. */
+async function mySections(pool, actor, viaAdminKey) {
+  const { sectionAccessRole } = require('./visit-checklist-analytics-access');
+  const reports = await lessonReportsMenuAccess(pool, actor, viaAdminKey);
+  return {
+    user_id: actor && actor.id != null ? Number(actor.id) : null,
+    sections: { department_reports: reports },
+    section_access: sectionAccessRole(actor, viaAdminKey),
+  };
+}
+
 module.exports = {
   createDeliveryService,
   problem,
@@ -909,4 +1232,9 @@ module.exports = {
   openMyLessonReport,
   lessonReportsMenuAccess,
   notifyLessonReportLeaders,
+  SECTION_CLOSED_MESSAGE,
+  lessonReportAccessFor,
+  readSectionAccessScreen,
+  changeSectionAccess,
+  mySections,
 };

@@ -14,6 +14,7 @@ import {
 } from './lessonVisitChecklist/publicForm.ts';
 import { LESSON_VISIT_SCHEDULE_LEGACY_PATH, LESSON_VISIT_SCHEDULE_PATH } from './lessonVisitScheduleAccess.ts';
 import { isPulseSpreadsheetsPath } from './pulseSpreadsheetsAccess.ts';
+import { hasStaffSessionHint } from './staffSession.ts';
 import {
   VISIT_CHECKLIST_ANALYTICS_TITLE,
   VISIT_CHECKLIST_DIRECTOR_PATH,
@@ -42,17 +43,24 @@ export const ONSITE_CHECKLIST_NAV_TITLE = 'Чек-лист очного урок
 
 /**
  * «Отчёты по урокам кафедры» (ТЗ 15.12.2026): своих адресов у кабинета нет, раздел открывается
- * на странице «Моя обратная связь» с ?section=department. Пункт меню видят те, кому сервер открыл раздел
- * (руководители кафедр и трое из списка); меню строится без запросов, поэтому доступ и число новых
- * уроков запоминаются в браузере (localStorage, между входами), когда страницы чек-листа получают ответ сервера.
+ * на странице «Моя обратная связь» с ?section=department. Пункт меню видят те, кому сервер открыл раздел.
+ * ТЗ 1 от 23.12.2026: один ответ сервера «мои разделы» для всех пунктов меню чек-листа. Меню строится
+ * синхронно (оболочка кабинета), поэтому ответ хранится в браузере вместе с номером учётной записи
+ * (на общем компьютере пункт не достаётся другому сотруднику), а перепроверка идёт в фоне
+ * при построении меню, не чаще раза в 10 минут.
  */
 export const LESSON_REPORTS_SECTION_QUERY = 'department';
 export const LESSON_REPORTS_SECTION_PATH = `${VISIT_CHECKLIST_ME_PATH}?section=${LESSON_REPORTS_SECTION_QUERY}`;
 export const LESSON_REPORTS_NAV_TITLE = 'Отчёты по урокам кафедры';
-const LESSON_REPORTS_MENU_KEY = 'pulse.lessonReportsMenu';
+const MY_SECTIONS_KEY = 'pulse.visitChecklistMySections';
+const LEGACY_LESSON_REPORTS_MENU_KEY = 'pulse.lessonReportsMenu';
+export const MY_SECTIONS_RECHECK_MS = 10 * 60 * 1000;
+/** Текст по прямой ссылке без доступа (тот же отвечает сервер). */
+export const SECTION_CLOSED_MESSAGE = 'Раздел пока недоступен. Доступ назначает И.С. Костюкович';
 
 export type LessonReportsMenu = { allowed: boolean; newCount: number; checkedAt: number };
-/** localStorage: пункт виден сразу при следующем входе, а не только после страницы чек-листа. */
+type MySectionsCache = { userId: number | null; departmentReports: boolean; newCount: number; checkedAt: number };
+
 function menuStore(): Storage | null {
   try {
     return typeof localStorage !== 'undefined' ? localStorage : null;
@@ -60,29 +68,82 @@ function menuStore(): Storage | null {
     return null;
   }
 }
-export function readLessonReportsMenu(): LessonReportsMenu {
+/**
+ * Номер учётной записи текущей сессии, если кабинет его уже знает (без запроса); иначе null.
+ * Модуль сессии кабинета подключается при загрузке страницы (в браузере), до первого построения меню.
+ */
+let peekAuthUser: (() => { id?: number } | null) | null = null;
+if (typeof window !== 'undefined') {
+  void import('./cabinet/sharedAuth.ts')
+    .then((m) => {
+      peekAuthUser = m.peekCachedAuthMe;
+    })
+    .catch(() => {});
+}
+function currentUserId(): number | null {
   try {
-    const raw = menuStore()?.getItem(LESSON_REPORTS_MENU_KEY) ?? null;
-    const parsed = raw ? (JSON.parse(raw) as Partial<LessonReportsMenu>) : null;
-    return {
-      allowed: parsed?.allowed === true,
-      newCount: Math.max(0, Number(parsed?.newCount) || 0),
-      checkedAt: Number(parsed?.checkedAt) || 0,
-    };
+    const id = Number(peekAuthUser?.()?.id);
+    return Number.isFinite(id) && id > 0 ? id : null;
   } catch {
-    return { allowed: false, newCount: 0, checkedAt: 0 };
+    return null;
   }
 }
-/** Запоминает ответ сервера (и отказ тоже, с временем проверки); newCount не передан: прежнее число новых сохраняется. */
-export function cacheLessonReportsMenu(next: { allowed: boolean; newCount?: number }): void {
+function readMySections(): MySectionsCache {
+  const empty: MySectionsCache = { userId: null, departmentReports: false, newCount: 0, checkedAt: 0 };
+  try {
+    const store = menuStore();
+    store?.removeItem(LEGACY_LESSON_REPORTS_MENU_KEY);
+    const raw = store?.getItem(MY_SECTIONS_KEY) ?? null;
+    const parsed = raw ? (JSON.parse(raw) as Partial<MySectionsCache>) : null;
+    if (!parsed) return empty;
+    const userId = Number(parsed.userId);
+    return {
+      userId: Number.isFinite(userId) && userId > 0 ? userId : null,
+      departmentReports: parsed.departmentReports === true,
+      newCount: Math.max(0, Number(parsed.newCount) || 0),
+      checkedAt: Number(parsed.checkedAt) || 0,
+    };
+  } catch {
+    return empty;
+  }
+}
+/** Ответ сохранён для другой учётной записи, чем текущая сессия. */
+function cachedForAnotherUser(cache: MySectionsCache, me: number | null): boolean {
+  return me != null && cache.userId !== me;
+}
+/** me: номер учётной записи текущей сессии (по умолчанию из кабинета; null, если ещё неизвестен). */
+export function readLessonReportsMenu(me: number | null = currentUserId()): LessonReportsMenu {
+  const cache = readMySections();
+  if (cachedForAnotherUser(cache, me)) return { allowed: false, newCount: 0, checkedAt: 0 };
+  return { allowed: cache.departmentReports, newCount: cache.departmentReports ? cache.newCount : 0, checkedAt: cache.checkedAt };
+}
+/**
+ * Запоминает ответ сервера (и отказ тоже, с временем проверки) с номером учётной записи.
+ * newCount не передан: прежнее число новых сохраняется (если ответ того же сотрудника).
+ */
+export function cacheLessonReportsMenu(next: { allowed: boolean; newCount?: number; userId?: number | null }): void {
   try {
     const store = menuStore();
     if (!store) return;
-    const newCount = next.allowed ? next.newCount ?? readLessonReportsMenu().newCount : 0;
-    store.setItem(LESSON_REPORTS_MENU_KEY, JSON.stringify({ allowed: next.allowed, newCount, checkedAt: Date.now() }));
+    const userId = next.userId ?? currentUserId() ?? readMySections().userId;
+    const prev = readMySections();
+    const sameUser = prev.userId === userId;
+    const newCount = next.allowed ? next.newCount ?? (sameUser ? prev.newCount : 0) : 0;
+    const value: MySectionsCache = { userId: userId ?? null, departmentReports: next.allowed, newCount, checkedAt: Date.now() };
+    store.setItem(MY_SECTIONS_KEY, JSON.stringify(value));
   } catch {
     /* хранилище недоступно: пункт появится после открытия раздела по ссылке */
   }
+}
+/** Пора ли спросить сервер «мои разделы»: прошло 10 минут или ответ был для другой учётной записи. */
+export function mySectionsRecheckDue(now = Date.now(), me: number | null = currentUserId()): boolean {
+  const cache = readMySections();
+  return cachedForAnotherUser(cache, me) || now - cache.checkedAt >= MY_SECTIONS_RECHECK_MS;
+}
+/** Фоновая перепроверка при построении меню (только в браузере с сессией сотрудника). */
+function scheduleMySectionsRefresh(): void {
+  if (typeof window === 'undefined' || !hasStaffSessionHint() || !mySectionsRecheckDue()) return;
+  void import('../api/visitReportDelivery').then((m) => m.refreshLessonReportsMenu()).catch(() => {});
 }
 /** «Отчёты по урокам кафедры (3)»: в скобках число новых уроков. */
 export function lessonReportsNavTitle(newCount: number): string {
@@ -124,7 +185,6 @@ export type VisitChecklistNavItem = {
   title: string;
 };
 
-const lessonReportsMenu = () => readLessonReportsMenu();
 
 export function visitChecklistNavItems(opts?: {
   analyticsPath?: string | null;
@@ -132,6 +192,8 @@ export function visitChecklistNavItems(opts?: {
   directorPath?: string | null;
   directorTitle?: string | null;
 }): VisitChecklistNavItem[] {
+  scheduleMySectionsRefresh();
+  const reportsMenu = readLessonReportsMenu();
   const items: VisitChecklistNavItem[] = [
     { to: VISIT_CHECKLIST_FORM_PATH, title: ONSITE_CHECKLIST_NAV_TITLE },
     { to: ONLINE_CHECKLIST_PATH, title: ONLINE_CHECKLIST_NAV_TITLE },
@@ -139,8 +201,8 @@ export function visitChecklistNavItems(opts?: {
     ...(phenomenonMenuVisible() ? [{ to: PHENOMENON_CHECKLIST_PATH, title: PHENOMENON_CHECKLIST_NAV_TITLE }] : []),
     ...(TUTOR_MENU_VISIBLE ? [{ to: TUTOR_CHECKLIST_PATH, title: TUTOR_CHECKLIST_NAV_TITLE }] : []),
     { to: VISIT_CHECKLIST_ME_PATH, title: 'Моя обратная связь' },
-    ...(lessonReportsMenu().allowed
-      ? [{ to: LESSON_REPORTS_SECTION_PATH, title: lessonReportsNavTitle(lessonReportsMenu().newCount) }]
+    ...(reportsMenu.allowed
+      ? [{ to: LESSON_REPORTS_SECTION_PATH, title: lessonReportsNavTitle(reportsMenu.newCount) }]
       : []),
     { to: LESSON_VISIT_SCHEDULE_PATH, title: 'График посещения' },
   ];

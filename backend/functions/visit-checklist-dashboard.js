@@ -76,6 +76,16 @@ async function resolveProjectId(pool, raw) {
  */
 const LESSON_REPORTS_KEY = '__lesson_reports__';
 const MY_LESSON_REPORTS_KEY = '__my_lesson_reports__';
+/**
+ * «Доступ к разделам» (ТЗ 1, 23.12.2026), тоже без новых маршрутов:
+ * GET   …/teachers/__section_access__        экран (?q=<фамилия> поиск, ?check=<номер> проверка сотрудника);
+ * PATCH …/teachers/__section_access__        { action: add | revoke } только И.С. Костюкович;
+ * GET   …/teachers/__my_sections__           «мои разделы» для меню чек-листа.
+ * Остальным, ключу API и праву «*» экран отвечает 404.
+ */
+const SECTION_ACCESS_KEY = '__section_access__';
+const MY_SECTIONS_KEY = '__my_sections__';
+const SECTION_KEYS = [LESSON_REPORTS_KEY, MY_LESSON_REPORTS_KEY, SECTION_ACCESS_KEY, MY_SECTIONS_KEY];
 
 function lessonReportError(err) {
   if (err && err.httpStatus) return json(err.httpStatus, { error: err.publicError || err.message, ...(err.details || {}) });
@@ -87,10 +97,18 @@ function lessonReportError(err) {
 async function handleLessonReports(pool, user, viaAdminKey, sessionUser, event, key, method) {
   const denied = requireSession(user, viaAdminKey, sessionUser);
   if (denied) return denied;
-  if (viaAdminKey) return json(403, { error: 'Раздел открывается только по сессии пользователя.' });
+  if (viaAdminKey) return key === SECTION_ACCESS_KEY ? json(404, { error: 'Not found' }) : json(403, { error: 'Раздел открывается только по сессии пользователя.' });
   const actor = visitChecklistAnalyticsActor(user, sessionUser);
   const delivery = require('./lib/visit-report-delivery');
   try {
+    if (key === SECTION_ACCESS_KEY) {
+      if (method === 'GET') return json(200, await delivery.readSectionAccessScreen(pool, actor, viaAdminKey, parseQuery(event)));
+      return json(200, await delivery.changeSectionAccess(pool, actor, viaAdminKey, parseBody(event) || {}));
+    }
+    if (key === MY_SECTIONS_KEY) {
+      if (method !== 'GET') return json(405, { error: 'Method not allowed' });
+      return json(200, await delivery.mySections(pool, actor, viaAdminKey));
+    }
     if (key === MY_LESSON_REPORTS_KEY) {
       if (method !== 'PATCH') return json(405, { error: 'Method not allowed' });
       const body = parseBody(event) || {};
@@ -183,7 +201,7 @@ async function handleGetVisitChecklistDashboard(pool, user, viaAdminKey, session
 }
 
 async function handleGetVisitChecklistDashboardTeacher(pool, user, viaAdminKey, sessionUser, event, teacherKeyRaw) {
-  if (teacherKeyRaw === LESSON_REPORTS_KEY || teacherKeyRaw === MY_LESSON_REPORTS_KEY) {
+  if (SECTION_KEYS.includes(teacherKeyRaw)) {
     return handleLessonReports(pool, user, viaAdminKey, sessionUser, event, teacherKeyRaw, 'GET');
   }
   if (parseQuery(event).version === 'pulse-v3') return handleGetDashboardV3(pool, user, viaAdminKey, sessionUser, event, teacherKeyRaw);
@@ -204,7 +222,7 @@ async function handleGetVisitChecklistDashboardTeacher(pool, user, viaAdminKey, 
 }
 
 async function handlePatchVisitChecklistDashboardTeacher(pool, user, viaAdminKey, sessionUser, event, teacherKeyRaw) {
-  if (teacherKeyRaw === LESSON_REPORTS_KEY || teacherKeyRaw === MY_LESSON_REPORTS_KEY) {
+  if (SECTION_KEYS.includes(teacherKeyRaw)) {
     return handleLessonReports(pool, user, viaAdminKey, sessionUser, event, teacherKeyRaw, 'PATCH');
   }
   if (parseQuery(event).version === 'pulse-v3' && teacherKeyRaw === '__department_assignments__') {

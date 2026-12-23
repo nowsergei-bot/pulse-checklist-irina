@@ -17,6 +17,7 @@ import {
   visitChecklistNavItems,
   cacheLessonReportsMenu,
   readLessonReportsMenu,
+  mySectionsRecheckDue,
   LESSON_REPORTS_SECTION_PATH,
 } from './visitChecklistNav.ts';
 
@@ -137,6 +138,26 @@ describe('«Отчёты по урокам кафедры» в меню', () => 
       cacheLessonReportsMenu({ allowed: false });
       assert.equal(visitChecklistNavItems().some((i) => i.to === LESSON_REPORTS_SECTION_PATH), false);
       assert.ok(readLessonReportsMenu().checkedAt > 0);
+    } finally {
+      delete (globalThis as { localStorage?: unknown }).localStorage;
+    }
+  });
+  it('ответ хранится с номером учётной записи: другому сотруднику на том же компьютере пункт не достаётся', () => {
+    const data = new Map<string, string>();
+    (globalThis as { localStorage?: unknown }).localStorage = {
+      getItem: (k: string) => data.get(k) ?? null,
+      setItem: (k: string, v: string) => void data.set(k, v),
+      removeItem: (k: string) => void data.delete(k),
+    };
+    try {
+      data.set('pulse.lessonReportsMenu', JSON.stringify({ allowed: true, newCount: 3, checkedAt: Date.now() }));
+      assert.equal(readLessonReportsMenu(null).allowed, false); // старая память без номера учётной записи не действует
+      cacheLessonReportsMenu({ allowed: true, newCount: 1, userId: 501 });
+      assert.equal(readLessonReportsMenu(501).allowed, true);
+      assert.equal(readLessonReportsMenu(502).allowed, false);
+      assert.equal(mySectionsRecheckDue(Date.now(), 501), false);
+      assert.equal(mySectionsRecheckDue(Date.now(), 502), true);
+      assert.equal(mySectionsRecheckDue(Date.now() + 10 * 60 * 1000, 501), true);
     } finally {
       delete (globalThis as { localStorage?: unknown }).localStorage;
     }

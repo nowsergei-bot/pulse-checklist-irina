@@ -542,7 +542,7 @@ const deputy = { id: 503, email: 'deputy@example.test', display_name: 'Заме�
 const teacherUserA = { id: 601, email: 'teacher-a@example.test', display_name: teacherA.name, permissions: [] };
 const teacherUserB = { id: 602, email: 'teacher-b@example.test', display_name: teacherB.name, permissions: [] };
 
-function world({ linkTeacherA = true, grants = [], leaders = null, savedDepartments = [] } = {}) {
+function world({ linkTeacherA = true, grants = [], leaders = null, savedDepartments = [], sectionAccess, extraUsers = [] } = {}) {
   const today = '2026-09-01';
   const project = {
     id: 7, title: 'Чек-лист', user_id: null, form_token: 'main',
@@ -551,6 +551,7 @@ function world({ linkTeacherA = true, grants = [], leaders = null, savedDepartme
       { user_id: '502', department_id: teacherB.departmentId, valid_from: today, valid_until: null },
     ] } },
   };
+  if (sectionAccess !== undefined) project.state_json.sectionAccess = sectionAccess;
   const general = (teacher, observer, extra = {}) => ({ teacher_id: teacher.id, visit_date: '2026-12-02', class_name: '7А', subject: 'Предмет', visitor_name: observer.name, visit_format: 'очно', ...extra });
   const responses = [
     { id: 11, answers_json: { general: general(teacherA, observers[0]), answers: {} }, created_at: '2026-12-02T08:00:00Z' },
@@ -558,10 +559,32 @@ function world({ linkTeacherA = true, grants = [], leaders = null, savedDepartme
     { id: 21, answers_json: { general: general(teacherB, observers[2]), answers: {} }, created_at: '2026-12-02T10:00:00Z' },
     { id: 13, answers_json: { general: general(teacherA, observers[0], { visit_format: 'Самоанализ' }), answers: {} }, created_at: '2026-12-02T11:00:00Z' },
   ];
-  const users = [leaderA, leaderB, leaderC, deputy, teacherUserB, ...(linkTeacherA ? [teacherUserA] : [])];
+  const users = [leaderA, leaderB, leaderC, deputy, teacherUserB, ...(linkTeacherA ? [teacherUserA] : []), ...extraUsers];
   const cards = new Map();
   const notices = [];
+  const writes = [];
+  // Блокировка строки проекта (SELECT … FOR UPDATE) до COMMIT, как в PostgreSQL.
+  let rowLock = Promise.resolve();
   const pool = {
+    async connect() {
+      let unlock = null;
+      const tx = {
+        async query(sql, params) {
+          if (/FROM lesson_visit_projects WHERE id = \$1 FOR UPDATE/.test(sql) && !unlock) {
+            const prev = rowLock;
+            let r;
+            rowLock = new Promise((res) => { r = res; });
+            await prev;
+            unlock = r;
+          }
+          const out = await pool.query(sql, params);
+          if (/^(COMMIT|ROLLBACK)/.test(sql.trim()) && unlock) { unlock(); unlock = null; }
+          return out;
+        },
+        release() { if (unlock) { unlock(); unlock = null; } },
+      };
+      return tx;
+    },
     async query(sql, params = []) {
       const q = sql.replace(/\s+/g, ' ');
       if (/^(BEGIN|COMMIT|ROLLBACK)/.test(q)) return { rows: [] };
@@ -576,6 +599,11 @@ function world({ linkTeacherA = true, grants = [], leaders = null, savedDepartme
       }
       if (/FROM pulse_visit_report_lesson_bindings/.test(q)) return { rows: [] };
       if (/FROM users WHERE id = ANY/.test(q)) return { rows: users.filter((u) => params[0].includes(u.id)) };
+      if (/FROM users WHERE lower\(email\) = ANY/.test(q)) return { rows: users.filter((u) => params[0].includes(u.email.toLowerCase())) };
+      if (/FROM users WHERE replace\(lower/.test(q)) {
+        const needle = params[0].slice(1, -1);
+        return { rows: users.filter((u) => u.display_name.toLowerCase().replace(/ё/g, 'е').includes(needle)).slice(0, 20) };
+      }
       if (/FROM users/.test(q)) return { rows: users };
       if (/FROM job_description_staff/.test(q)) return { rows: [] };
       if (/INSERT INTO lesson_visit_teacher_cards/.test(q)) {
@@ -595,7 +623,9 @@ function world({ linkTeacherA = true, grants = [], leaders = null, savedDepartme
       }
       if (/SELECT state_json FROM lesson_visit_projects/.test(q)) return { rows: [{ state_json: structuredClone(project.state_json) }] };
       if (/UPDATE lesson_visit_projects SET state_json = jsonb_set/.test(q)) {
-        project.state_json.teacherReport = JSON.parse(params[1]);
+        const key = /'\{sectionAccess\}'/.test(q) ? 'sectionAccess' : 'teacherReport';
+        project.state_json[key] = JSON.parse(params[1]);
+        writes.push(key);
         return { rows: [] };
       }
       if (/SELECT 1 FROM jd_notifications/.test(q)) return { rows: notices.filter((n) => n.email === params[0] && n.payload.lessonReportRef === params[1]) };
@@ -606,7 +636,7 @@ function world({ linkTeacherA = true, grants = [], leaders = null, savedDepartme
       throw new Error(`unexpected query: ${q.slice(0, 90)}`);
     },
   };
-  return { project, responses, pool, cards, notices };
+  return { project, responses, pool, cards, notices, writes };
 }
 
 async function withWorld(opts, fn) {
@@ -884,6 +914,167 @@ test('lesson reports: кафедра назначения с другим ном
   // Кафедры с таким названием в форме нет: чужие уроки не открываются.
   await withWorld({ leaders, savedDepartments: [{ id: 'db-dept-42', name: 'Несуществующая кафедра' }] }, async (w) => {
     assert.deepEqual((await delivery.readLessonReportsSection(w.pool, leaderC, false, deps())).responses, []);
+  });
+});
+
+/* ── «Доступ к разделам» (ТЗ 1, 23.12.2026) ── */
+const manager = () => person('kostyukovich');
+const staffD = { id: 505, email: 'staff-d@example.test', display_name: 'Тестова Анна', permissions: [] };
+const staffD2 = { id: 506, email: 'staff-d2@example.test', display_name: 'Тестова Анна', permissions: [] };
+const grantTo = (w, actor, extra) => delivery.changeSectionAccess(w.pool, manager(), false, { action: 'add', section: 'department_reports', right: 'send', user_id: actor.id, ...extra });
+
+test('доступ к разделам: без записи 403 и нет данных; запись на кафедру открывает только её уроки, урок другой кафедры 403', async () => {
+  await withWorld({ extraUsers: [staffD] }, async (w) => {
+    await assert.rejects(delivery.readLessonReportsSection(w.pool, staffD, false, deps()), (e) => e.httpStatus === 403 && e.message === delivery.SECTION_CLOSED_MESSAGE);
+    assert.deepEqual(await delivery.lessonReportsMenuAccess(w.pool, staffD, false), { allowed: false, all: false });
+    await grantTo(w, staffD, { departments: [teacherB.departmentId] });
+    const sec = await delivery.readLessonReportsSection(w.pool, staffD, false, deps());
+    assert.deepEqual(sec.responses.map((r) => r.id), [21]);
+    assert.equal(sec.access.all, false);
+    assert.equal(sec.access.canSetFormat, false);
+    await assert.rejects(viewed(w, staffD), (e) => e.httpStatus === 403);
+    await assert.rejects(delivery.readLessonReportsSection(w.pool, staffD, false, deps(), { department: teacherA.departmentId }), (e) => e.httpStatus === 403);
+    assert.deepEqual((await delivery.mySections(w.pool, staffD, false)).sections.department_reports, { allowed: true, all: false });
+    assert.equal((await delivery.mySections(w.pool, staffD, false)).user_id, staffD.id);
+  });
+});
+
+test('доступ к разделам: «просмотр и Excel» не даёт отправку; «все кафедры» только явным выбором, пустой список отклоняется', async () => {
+  await withWorld({ extraUsers: [staffD] }, async (w) => {
+    await assert.rejects(grantTo(w, staffD, { departments: [] }), (e) => e.httpStatus === 400);
+    await assert.rejects(grantTo(w, staffD, {}), (e) => e.httpStatus === 400);
+    await assert.rejects(grantTo(w, staffD, { departments: ['dept_404'] }), (e) => e.httpStatus === 400);
+    await assert.rejects(grantTo(w, staffD, { departments: [teacherA.departmentId], until: '2020-01-01' }), (e) => e.httpStatus === 400);
+    await grantTo(w, staffD, { right: 'view', departments: [teacherA.departmentId] });
+    await viewed(w, staffD);
+    await assert.rejects(send(w, staffD), (e) => e.httpStatus === 403);
+    await grantTo(w, staffD, { right: 'view', all_departments: true });
+    const sec = await delivery.readLessonReportsSection(w.pool, staffD, false, deps());
+    assert.deepEqual(sec.responses.map((r) => r.id).sort(), [11, 12, 21]);
+    assert.equal(sec.access.all, true);
+    assert.equal(sec.access.canSend, false);
+    assert.equal(sec.access.canSetFormat, false);
+  });
+});
+
+test('доступ к разделам: снятая и просроченная записи не действуют, запись остаётся в журнале', async () => {
+  const old = { id: 'e-old', section: 'department_reports', right: 'send', userId: staffD.id, departments: [teacherA.departmentId], from: '2026-09-01T00:00:00Z', until: '2026-10-01', addedBy: 1, addedAt: '2026-09-01T00:00:00Z' };
+  await withWorld({ extraUsers: [staffD], sectionAccess: { entries: [old] } }, async (w) => {
+    await assert.rejects(delivery.readLessonReportsSection(w.pool, staffD, false, deps()), (e) => e.httpStatus === 403);
+    const check = await delivery.readSectionAccessScreen(w.pool, manager(), false, { check: String(staffD.id) });
+    assert.equal(check.notSees.find((x) => x.section === 'department_reports').reason, 'срок закончился');
+    const { entry } = await grantTo(w, staffD, { departments: [teacherA.departmentId] });
+    assert.equal((await delivery.readLessonReportsSection(w.pool, staffD, false, deps())).responses.length, 2);
+    await delivery.changeSectionAccess(w.pool, manager(), false, { action: 'revoke', entry_id: entry.id });
+    await assert.rejects(delivery.readLessonReportsSection(w.pool, staffD, false, deps()), (e) => e.httpStatus === 403);
+    await assert.rejects(delivery.changeSectionAccess(w.pool, manager(), false, { action: 'revoke', entry_id: entry.id }), (e) => e.httpStatus === 404);
+    const screen = await delivery.readSectionAccessScreen(w.pool, manager(), false, {});
+    assert.deepEqual(screen.log.map((l) => l.action), ['revoke', 'add']);
+    assert.equal(screen.entries.some((e) => e.id === entry.id), false);
+    assert.equal(w.project.state_json.sectionAccess.entries.find((e) => e.id === entry.id).revokedBy, manager().id);
+  });
+});
+
+test('доступ к разделам: прежние доступы работают как раньше, и вместе с записями экрана', async () => {
+  await withWorld({ extraUsers: [staffD], sectionAccess: { entries: 'испорчено', modes: 7 } }, async (w) => {
+    assert.deepEqual((await delivery.readLessonReportsSection(w.pool, leaderA, false, deps())).responses.map((r) => r.id).sort(), [11, 12]);
+    assert.equal((await delivery.readLessonReportsSection(w.pool, person('novozhilov'), false, deps())).access.all, true);
+    await grantTo(w, leaderA, { departments: [teacherB.departmentId] });
+    const both = await delivery.readLessonReportsSection(w.pool, leaderA, false, deps());
+    assert.deepEqual(both.responses.map((r) => r.id).sort(), [11, 12, 21]);
+    const screen = await delivery.readSectionAccessScreen(w.pool, manager(), false, {});
+    assert.deepEqual(screen.assigned.map((a) => a.user.id).sort(), [501, 502]);
+  });
+});
+
+test('доступ к разделам: не управляющий не добавляет, не снимает и не ищет; ключ API и «*» получают 404', async () => {
+  await withWorld({ extraUsers: [staffD] }, async (w) => {
+    const add = (actor, via = false) => delivery.changeSectionAccess(w.pool, actor, via, { action: 'add', section: 'department_reports', right: 'send', user_id: staffD.id, all_departments: true });
+    for (const actor of [leaderA, deputy, teacherUserA, person('maisuradze')]) {
+      await assert.rejects(delivery.readSectionAccessScreen(w.pool, actor, false, {}), (e) => e.httpStatus === 404);
+      await assert.rejects(add(actor), (e) => e.httpStatus === 404);
+      await assert.rejects(delivery.readSectionAccessScreen(w.pool, actor, false, { q: 'тест' }), (e) => e.httpStatus === 404);
+    }
+    await assert.rejects(delivery.readSectionAccessScreen(w.pool, manager(), true, {}), (e) => e.httpStatus === 404);
+    await assert.rejects(add(manager(), true), (e) => e.httpStatus === 404);
+    const viewer = person('khoroshilov');
+    assert.equal((await delivery.readSectionAccessScreen(w.pool, viewer, false, {})).role, 'viewer');
+    await assert.rejects(add(viewer), (e) => e.httpStatus === 403);
+    await assert.rejects(delivery.readSectionAccessScreen(w.pool, viewer, false, { q: 'тест' }), (e) => e.httpStatus === 403);
+    await assert.rejects(delivery.changeSectionAccess(w.pool, viewer, false, { action: 'revoke', entry_id: 'x' }), (e) => e.httpStatus === 403);
+    assert.deepEqual(w.writes, []);
+    assert.equal((await delivery.mySections(w.pool, viewer, false)).section_access, 'viewer');
+    assert.equal((await delivery.mySections(w.pool, leaderA, false)).section_access, null);
+  });
+});
+
+test('доступ к разделам: поиск по фамилии от двух букв, две учётные записи помечены', async () => {
+  await withWorld({ extraUsers: [staffD, staffD2] }, async (w) => {
+    await assert.rejects(delivery.readSectionAccessScreen(w.pool, manager(), false, { q: 'т' }), (e) => e.httpStatus === 400);
+    const { people } = await delivery.readSectionAccessScreen(w.pool, manager(), false, { q: 'тестова' });
+    assert.deepEqual(people.map((p) => [p.id, p.email, p.twoAccounts]), [[505, staffD.email, true], [506, staffD2.email, true]]);
+  });
+});
+
+test('доступ к разделам: троих из кода нельзя отключить', async () => {
+  const three = ['kostyukovich', 'khoroshilov', 'novozhilov'].map(person);
+  const revoked = three.map((p, i) => ({ id: `r${i}`, section: 'department_reports', right: 'view', userId: p.id, departments: [teacherA.departmentId], from: '2026-09-01T00:00:00Z', until: '2026-09-02', revokedAt: '2026-09-02T00:00:00Z', revokedBy: 1 }));
+  await withWorld({ sectionAccess: { entries: revoked } }, async (w) => {
+    for (const p of three) {
+      const sec = await delivery.readLessonReportsSection(w.pool, p, false, deps());
+      assert.equal(sec.access.all, true);
+      assert.equal(sec.access.canSetFormat, true);
+    }
+    await assert.rejects(delivery.changeSectionAccess(w.pool, manager(), false, { action: 'revoke', entry_id: 'kostyukovich' }), (e) => e.httpStatus === 404);
+  });
+});
+
+test('доступ к разделам: две одновременные записи не затирают друг друга', async () => {
+  await withWorld({ extraUsers: [staffD, staffD2] }, async (w) => {
+    await Promise.all([
+      grantTo(w, staffD, { departments: [teacherA.departmentId] }),
+      grantTo(w, staffD2, { departments: [teacherB.departmentId] }),
+      delivery.setLessonReportFormat(w.pool, person('kostyukovich'), false, { format: 'with_scores' }),
+    ]);
+    assert.deepEqual(w.project.state_json.sectionAccess.entries.map((e) => e.userId).sort(), [505, 506]);
+    assert.equal(w.project.state_json.sectionAccess.log.length, 2);
+    assert.equal(w.project.state_json.teacherReport.format, 'with_scores');
+  });
+});
+
+test('доступ к разделам: запись экрана не открывает формат, «Сводку по педагогу», «Динамику» и другие разделы', async () => {
+  await withWorld({ extraUsers: [staffD] }, async (w) => {
+    await grantTo(w, staffD, { all_departments: true });
+    await assert.rejects(delivery.setLessonReportFormat(w.pool, staffD, false, { format: 'with_scores' }), (e) => e.httpStatus === 403);
+    const { canViewVisitDynamics, canViewSharedVisitChecklistAnalytics } = require('./visit-checklist-analytics-access');
+    assert.equal(canDownloadTeacherSummary(staffD, false), false);
+    assert.equal(canViewVisitDynamics(staffD, false), false);
+    assert.equal(canViewSharedVisitChecklistAnalytics(staffD), false);
+    for (const section of ['dynamics', 'analytics', 'director', 'onsite', 'monitoring']) {
+      await assert.rejects(grantTo(w, staffD, { section, right: 'view' }), (e) => e.httpStatus === 400);
+    }
+  });
+});
+
+test('доступ к разделам: «Последний раз открывал раздел» и проверка сотрудника из той же функции', async () => {
+  await withWorld({ extraUsers: [staffD] }, async (w) => {
+    let screen = await delivery.readSectionAccessScreen(w.pool, manager(), false, {});
+    assert.equal(screen.sections.find((s) => s.id === 'department_reports').people, 0);
+    let check = await delivery.readSectionAccessScreen(w.pool, manager(), false, { check: String(staffD.id) });
+    assert.equal(check.notSees.find((x) => x.section === 'department_reports').reason, 'нет назначения');
+    assert.ok(check.sees.some((x) => x.section === 'onsite'));
+    await grantTo(w, staffD, { departments: [teacherB.departmentId] });
+    check = await delivery.readSectionAccessScreen(w.pool, manager(), false, { check: String(staffD.id) });
+    const dept = seed.departments.find((d) => d.id === teacherB.departmentId);
+    assert.equal(check.sees.find((x) => x.section === 'department_reports').detail, dept.name.replace(/\s+/g, ' ').trim());
+    screen = await delivery.readSectionAccessScreen(w.pool, manager(), false, {});
+    assert.equal(screen.entries[0].lastOpened, null);
+    await delivery.readLessonReportsSection(w.pool, staffD, false, deps());
+    await delivery.readLessonReportsSection(w.pool, staffD, false, deps());
+    screen = await delivery.readSectionAccessScreen(w.pool, manager(), false, {});
+    assert.ok(screen.entries[0].lastOpened);
+    assert.equal(screen.sections.find((s) => s.id === 'department_reports').people, 1);
+    assert.equal(w.writes.filter((k) => k === 'sectionAccess').length, 2); // запись + одна отметка, повтор в течение часа не пишет
   });
 });
 

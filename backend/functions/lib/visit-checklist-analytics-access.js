@@ -178,29 +178,156 @@ function visitReportPdfAccess(sessionUser, viaAdminKey, grants = []) {
 }
 
 /**
- * «Отчёты по урокам кафедры» и кнопка «Отправить учителю» (ТЗ 15.12.2026).
- * Все кафедры, отправка и формат отчёта для учителя: только ключи VISIT_DYNAMICS_PERSON_KEYS (как «Динамика»).
- * Руководитель кафедры: только кафедры из действующих назначений (pulse_v3.leaders, activeLeaderGrants), отправка своей кафедре.
- * Заместители директора, группа аналитики, право «*» и ключ API раздел не открывают и отправить не могут
- * (полный отчёт в аналитике они видят как раньше).
- * leaderGrants: activeLeaderGrants(config, actor.id, 'send') из visit-checklist-department-access.
- * Ответ: { allowed, all, departments, canSend, canSetFormat, viewerKey }.
+ * «Доступ к разделам» (ТЗ 1, 23.12.2026): кому виден раздел, решается в самом Пульсе.
+ * Экран меняет только Костюкович И.С.; Хорошилов и Новожилов видят экран и журнал без изменений.
+ * Остальным, ключу API и праву «*» экран закрыт (404). Управляющий список остаётся здесь, в коде.
  */
-function lessonReportsAccess(sessionUser, viaAdminKey, leaderGrants = []) {
-  const closed = { allowed: false, all: false, departments: [], canSend: false, canSetFormat: false, viewerKey: null };
+const SECTION_ACCESS_MANAGER_KEYS = ['kostyukovich'];
+const SECTION_ACCESS_VIEWER_KEYS = ['khoroshilov', 'novozhilov'];
+
+/**
+ * Разделы экрана одной таблицей: следующий раздел добавляется одной записью.
+ * configurable: выдаётся с экрана в этом выпуске; остальные пока только показываются («как сейчас»).
+ * departments: при выдаче выбираются кафедры формы (dept_0 …) или «все кафедры».
+ * link: раздел с собственной настройкой доступа; экран показывает только ссылку.
+ */
+const SECTION_ACCESS_SECTIONS = Object.freeze([
+  { id: 'onsite', title: 'Чек-лист очного урока', rights: [{ id: 'fill', title: 'заполнять' }], modes: true, now: 'всем', path: '/cabinet/feedback/form' },
+  { id: 'online', title: 'Чек-лист онлайн-урока', rights: [{ id: 'fill', title: 'заполнять' }], modes: true, now: 'всем', path: '/cabinet/feedback/form?format=online' },
+  {
+    id: 'tutor', title: 'Чек-лист тьютора', modes: true, path: '/cabinet/feedback/form?form=tutor',
+    rights: [{ id: 'fill', title: 'заполнять' }, { id: 'view_sheets', title: 'видеть листы тьюторов' }],
+    now: 'форма всем, листы видит группа аналитики',
+  },
+  {
+    id: 'phenomenon', title: 'Феноменальные уроки', modes: true, path: '/cabinet/feedback/form?form=phenomenon',
+    rights: [{ id: 'checklist', title: 'чек-лист' }, { id: 'scenarios', title: 'сценарные планы' }, { id: 'analytics', title: 'аналитика и отчёты' }],
+    now: 'форма всем, аналитика троим',
+  },
+  {
+    id: 'department_reports', title: 'Отчёты по урокам кафедры', configurable: true, departments: true, path: '/cabinet/feedback/me?section=department',
+    rights: [{ id: 'send', title: 'просмотр, Excel и отправка учителю' }, { id: 'view', title: 'просмотр и Excel' }],
+    now: 'трое и назначенные руководители',
+  },
+  {
+    id: 'analytics', title: 'Аналитика посещений', rights: [{ id: 'view', title: 'просмотр (все кафедры)' }], allDepartmentsWarning: true,
+    now: 'список в коде и права кабинета', path: '/analytics/lesson-visit/dashboard',
+  },
+  { id: 'dynamics', title: 'Динамика', rights: [{ id: 'view', title: 'просмотр' }], now: 'трое' },
+  { id: 'director', title: 'Сводка для директора', rights: [{ id: 'view', title: 'просмотр' }], allDepartmentsWarning: true, now: 'список в коде' },
+  { id: 'schedule', title: 'График посещения', link: '/cabinet/feedback/schedule', now: 'редакторов назначают владельцы графика' },
+  { id: 'monitoring', title: 'Мониторинг по английскому', link: '/cabinet/monitoring/roles', now: 'экран «Роли»' },
+]);
+const SECTION_ACCESS_BY_ID = new Map(SECTION_ACCESS_SECTIONS.map((s) => [s.id, s]));
+
+/** 'manager' | 'viewer' | null: только по серверной сессии; ключ API и «*» экран не открывают. */
+function sectionAccessRole(sessionUser, viaAdminKey) {
+  if (viaAdminKey || !sessionUser) return null;
+  const person = findVisitChecklistAnalyticsPerson(sessionUser);
+  if (!person) return null;
+  if (SECTION_ACCESS_MANAGER_KEYS.includes(person.key)) return 'manager';
+  if (SECTION_ACCESS_VIEWER_KEYS.includes(person.key)) return 'viewer';
+  return null;
+}
+
+const isoDay = (v) => (typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v) ? v : null);
+const isoTime = (v) => (typeof v === 'string' && !Number.isNaN(Date.parse(v)) ? v : null);
+const moscowToday = (now = new Date()) =>
+  new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Moscow', year: 'numeric', month: '2-digit', day: '2-digit' }).format(now);
+
+/**
+ * state_json.sectionAccess основного проекта. Нечитаемое или отсутствующее хранение = пустое: всё работает как раньше.
+ * entries: { id, section, right, userId, departments: null | [id кафедры формы], from, until, addedBy, addedAt, revokedBy, revokedAt }.
+ */
+function normalizeSectionAccess(raw) {
+  const src = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+  const modes = {};
+  for (const s of SECTION_ACCESS_SECTIONS) {
+    if (s.modes) modes[s.id] = src.modes && src.modes[s.id] === 'selected' ? 'selected' : 'all';
+  }
+  const entries = (Array.isArray(src.entries) ? src.entries : [])
+    .filter((e) => e && typeof e.id === 'string' && SECTION_ACCESS_BY_ID.has(e.section) && Number.isFinite(Number(e.userId)))
+    .map((e) => ({
+      id: e.id,
+      section: e.section,
+      right: typeof e.right === 'string' ? e.right : '',
+      userId: Number(e.userId),
+      departments: e.departments === null ? null : Array.isArray(e.departments) ? e.departments.map(String).filter(Boolean) : [],
+      from: isoTime(e.from),
+      until: isoDay(e.until),
+      addedBy: e.addedBy == null ? null : Number(e.addedBy),
+      addedAt: isoTime(e.addedAt),
+      revokedBy: e.revokedBy == null ? null : Number(e.revokedBy),
+      revokedAt: isoTime(e.revokedAt),
+    }));
+  const log = (Array.isArray(src.log) ? src.log : [])
+    .filter((l) => l && isoTime(l.at) && typeof l.action === 'string')
+    .map((l) => ({ at: l.at, by: l.by == null ? null : Number(l.by), action: l.action, entryId: typeof l.entryId === 'string' ? l.entryId : null }));
+  const seen = {};
+  if (src.seen && typeof src.seen === 'object') {
+    for (const [uid, bySection] of Object.entries(src.seen)) {
+      if (!bySection || typeof bySection !== 'object') continue;
+      for (const [section, at] of Object.entries(bySection)) {
+        if (SECTION_ACCESS_BY_ID.has(section) && isoTime(at)) (seen[uid] = seen[uid] || {})[section] = at;
+      }
+    }
+  }
+  return { modes, entries, log, seen };
+}
+
+/** Состояние записи: active | revoked | expired | pending (срок ещё не начался). Срок «до» включительно, по Москве. */
+function sectionEntryState(entry, now = new Date()) {
+  if (!entry) return 'revoked';
+  if (entry.revokedAt) return 'revoked';
+  if (entry.from && Date.parse(entry.from) > now.getTime()) return 'pending';
+  if (entry.until && entry.until < moscowToday(now)) return 'expired';
+  return 'active';
+}
+
+/** Действующие записи сотрудника на раздел (снятые и просроченные не действуют со следующего запроса). */
+function activeSectionEntries(state, userId, sectionId, now = new Date()) {
+  if (userId == null || !state) return [];
+  return state.entries.filter(
+    (e) => e.section === sectionId && Number(e.userId) === Number(userId) && sectionEntryState(e, now) === 'active',
+  );
+}
+
+/**
+ * «Отчёты по урокам кафедры» и кнопка «Отправить учителю» (ТЗ 15.12.2026, ТЗ 1 от 23.12.2026).
+ * Все кафедры, отправка и формат отчёта для учителя: ключи VISIT_DYNAMICS_PERSON_KEYS (как «Динамика»); их не отключить.
+ * Руководитель кафедры: кафедры из действующих назначений (pulse_v3.leaders, pulse_visit_report_grants), отправка своей кафедре.
+ * Экран «Доступ к разделам» добавляет к ним записи (screenEntries): кафедры или «все кафедры», право send или view.
+ * Формат отчёта меняют только трое. Заместители, группа аналитики, право «*» и ключ API раздел не открывают.
+ * leaderGrants: [{ department_id, lesson_id }] с кафедрами формы. screenEntries: действующие записи экрана.
+ * Ответ: { allowed, all, departments, canSend, sendAll, sendDepartments, canSetFormat, viewerKey }.
+ */
+function lessonReportsAccess(sessionUser, viaAdminKey, leaderGrants = [], screenEntries = []) {
+  const closed = { allowed: false, all: false, departments: [], canSend: false, sendAll: false, sendDepartments: [], canSetFormat: false, viewerKey: null };
   if (viaAdminKey || !sessionUser) return closed;
   const key = visitDynamicsViewerKey(sessionUser);
-  if (key) return { allowed: true, all: true, departments: [], canSend: true, canSetFormat: true, viewerKey: key };
-  const departments = [
-    ...new Set(
-      (Array.isArray(leaderGrants) ? leaderGrants : [])
-        .filter((g) => g && g.lesson_id == null && g.department_id)
-        .map((g) => String(g.department_id)),
-    ),
-  ];
-  return departments.length
-    ? { allowed: true, all: false, departments, canSend: true, canSetFormat: false, viewerKey: null }
-    : closed;
+  if (key) return { allowed: true, all: true, departments: [], canSend: true, sendAll: true, sendDepartments: [], canSetFormat: true, viewerKey: key };
+  const fromLeaders = (Array.isArray(leaderGrants) ? leaderGrants : [])
+    .filter((g) => g && g.lesson_id == null && g.department_id)
+    .map((g) => String(g.department_id));
+  const entries = (Array.isArray(screenEntries) ? screenEntries : []).filter((e) => e && (e.departments === null || (Array.isArray(e.departments) && e.departments.length)));
+  const all = entries.some((e) => e.departments === null);
+  const sendAll = entries.some((e) => e.departments === null && e.right === 'send');
+  const fromEntries = entries.filter((e) => Array.isArray(e.departments)).flatMap((e) => e.departments.map(String));
+  const departments = all ? [] : [...new Set([...fromLeaders, ...fromEntries])];
+  const sendDepartments = sendAll
+    ? []
+    : [...new Set([...fromLeaders, ...entries.filter((e) => e.right === 'send' && Array.isArray(e.departments)).flatMap((e) => e.departments.map(String))])];
+  if (!all && !departments.length) return closed;
+  return {
+    allowed: true,
+    all,
+    departments,
+    canSend: sendAll || sendDepartments.length > 0,
+    sendAll,
+    sendDepartments,
+    canSetFormat: false,
+    viewerKey: null,
+  };
 }
 
 /** Может ли этот доступ работать с уроком кафедры departmentId (null = кафедра не определена). */
@@ -210,14 +337,30 @@ function lessonReportsAllowDepartment(access, departmentId) {
   return departmentId != null && access.departments.includes(String(departmentId));
 }
 
+/** Может ли этот доступ отправить учителю отчёт по уроку кафедры departmentId. */
+function lessonReportsCanSendDepartment(access, departmentId) {
+  if (!access || !access.canSend || !lessonReportsAllowDepartment(access, departmentId)) return false;
+  if (access.sendAll) return true;
+  return departmentId != null && (access.sendDepartments || []).includes(String(departmentId));
+}
+
 /** «Сводка по педагогу · PDF»: только ключи VISIT_DYNAMICS_PERSON_KEYS (ТЗ 15.12.2026), как «Динамика». */
 function canDownloadTeacherSummary(sessionUser, viaAdminKey) {
   return canViewVisitDynamics(sessionUser, viaAdminKey);
 }
 
 module.exports = {
+  SECTION_ACCESS_MANAGER_KEYS,
+  SECTION_ACCESS_VIEWER_KEYS,
+  SECTION_ACCESS_SECTIONS,
+  sectionAccessRole,
+  normalizeSectionAccess,
+  sectionEntryState,
+  activeSectionEntries,
+  moscowToday,
   lessonReportsAccess,
   lessonReportsAllowDepartment,
+  lessonReportsCanSendDepartment,
   canDownloadTeacherSummary,
   visitReportPdfAccess,
   VISIT_DYNAMICS_PERSON_KEYS,

@@ -10,6 +10,14 @@ import {
   TEACHER_FEEDBACK_SENDING_DISABLED_MESSAGE,
   TEACHER_FEEDBACK_SENDING_ENABLED,
   type LessonReportsSection,
+  addSectionAccess,
+  checkSectionAccessStaff,
+  getSectionAccessScreen,
+  revokeSectionAccess,
+  searchSectionAccessStaff,
+  type SectionAccessCheck,
+  type SectionAccessFound,
+  type SectionAccessScreenData,
 } from '../../api/visitReportDelivery';
 import { buildLessonReport, reportPersonKey, type ReportVisit } from '../../lib/lessonVisitChecklist/visitChecklistReport';
 import { withSeedRoster } from '../../lib/lessonVisitChecklist/types';
@@ -42,7 +50,7 @@ import {
   downloadTeacherLessonReportPdf,
   reportNumber,
 } from '../../lib/lessonVisitChecklist/visitChecklistCloudPdf';
-import { cacheLessonReportsMenu, LESSON_REPORTS_SECTION_PATH } from '../../lib/visitChecklistNav';
+import { cacheLessonReportsMenu, LESSON_REPORTS_SECTION_PATH, SECTION_CLOSED_MESSAGE } from '../../lib/visitChecklistNav';
 import { downloadBuffer, styledXlsxBuffer } from '../../lib/excelWorkbook';
 import TeacherLessonReportView, { FullLessonReportView } from './VisitReportView';
 
@@ -93,8 +101,10 @@ export function DepartmentLessonReports() {
       setError('');
       return data;
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Не удалось загрузить раздел');
-      if (e instanceof LessonReportError && e.status === 403) cacheLessonReportsMenu({ allowed: false });
+      const closed = e instanceof LessonReportError && e.status === 403;
+      // По прямой ссылке без доступа: понятный текст вместо пустой страницы (ТЗ 1, 23.12.2026).
+      setError(closed ? SECTION_CLOSED_MESSAGE : e instanceof Error ? e.message : 'Не удалось загрузить раздел');
+      if (closed) cacheLessonReportsMenu({ allowed: false });
       return null;
     }
   }, []);
@@ -345,6 +355,10 @@ function LessonReportCard({
   notice: string;
 }) {
   const stored = section.lessons[row.key];
+  // Право «просмотр и Excel» с экрана «Доступ к разделам» не даёт отправку; решение всё равно за сервером.
+  const lessonDepartmentId = section.directory.departments.find((d) => d.name === row.lesson.department)?.id || '';
+  const canSendHere =
+    section.access.sendAll !== false || (section.access.sendDepartments || []).includes(lessonDepartmentId);
   const [viewed, setViewed] = useState(Boolean(stored?.viewed_by_me));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -382,6 +396,8 @@ function LessonReportCard({
     ? TEACHER_FEEDBACK_SENDING_DISABLED_MESSAGE
     : !section.access.canSend
       ? 'Отправлять отчёты учителям может руководитель кафедры'
+      : !canSendHere
+        ? 'Отправку учителю по этой кафедре вам не назначали'
       : !linked
         ? 'Учитель не связан с учётной записью'
         : !viewed
@@ -620,5 +636,415 @@ function DepartmentExcelExport({
       </span>
       {error ? <span className="err">{error}</span> : null}
     </div>
+  );
+}
+
+/* ───────────── «Доступ к разделам» (ТЗ 1, 23.12.2026) ───────────── */
+
+const moscowDateTime = (iso: string | null) =>
+  iso ? new Date(iso).toLocaleString('ru-RU', { timeZone: 'Europe/Moscow', day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : '';
+const ruDate = (day: string | null) => (day ? day.split('-').reverse().join('.') : '');
+const moscowToday = () =>
+  new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Moscow', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
+
+type AccessTableRow = {
+  key: string;
+  name: string;
+  email: string;
+  section: string;
+  departments: string;
+  term: string;
+  addedBy: string;
+  lastOpened: string | null;
+  userId: number | null;
+  entryId?: string;
+  path?: string;
+};
+
+/**
+ * Экран «Доступ к разделам»: кому виден раздел, решается в самом Пульсе.
+ * Менять может только И.С. Костюкович; Хорошилов и Новожилов видят экран и журнал без кнопок изменения.
+ * Решения принимает сервер; экран только показывает и отправляет изменения.
+ */
+export function SectionAccessScreen() {
+  const [data, setData] = useState<SectionAccessScreenData | null>(null);
+  const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
+  const [check, setCheck] = useState<SectionAccessCheck | null>(null);
+  const load = useCallback(async () => {
+    try {
+      setData(await getSectionAccessScreen());
+      setError('');
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Не удалось загрузить экран');
+    }
+  }, []);
+  useEffect(() => {
+    void load();
+  }, [load]);
+  if (error && !data) return <p className="err card glass-surface vlr-box">{error}</p>;
+  if (!data) return <p className="muted card glass-surface vlr-box" role="status">Загрузка…</p>;
+  const manager = data.role === 'manager';
+  const sectionTitle = (id: string) => data.sections.find((s) => s.id === id)?.title || id;
+  const sectionPath = (id: string) => data.sections.find((s) => s.id === id)?.path;
+  const deptNames = (ids: string[] | null) =>
+    ids === null ? 'все кафедры' : ids.map((id) => data.departments.find((d) => d.id === id)?.name || 'кафедра не найдена').join(', ');
+  const rightTitle = (sectionId: string, right: string) =>
+    data.sections.find((s) => s.id === sectionId)?.rights?.find((r) => r.id === right)?.title || right;
+  const rows: AccessTableRow[] = [
+    ...data.always.map((p) => ({
+      key: `always-${p.key}`,
+      name: p.name,
+      email: p.email,
+      section: sectionTitle(p.section),
+      departments: 'все кафедры',
+      term: 'всегда',
+      addedBy: 'список в коде',
+      lastOpened: p.lastOpened,
+      userId: p.userId,
+      path: sectionPath(p.section),
+    })),
+    ...data.assigned.map((a, i) => ({
+      key: `assigned-${a.user?.id ?? i}`,
+      name: a.user?.name || '',
+      email: a.user?.email || '',
+      section: sectionTitle(a.section),
+      departments: a.departments.length ? deptNames(a.departments) : 'кафедра не найдена',
+      term: 'назначено в общих настройках',
+      addedBy: '',
+      lastOpened: a.lastOpened,
+      userId: a.user?.id ?? null,
+      path: sectionPath(a.section),
+    })),
+    ...data.entries.map((e) => ({
+      key: e.id,
+      name: e.user?.name || '',
+      email: e.user?.email || '',
+      section: `${sectionTitle(e.section)}: ${rightTitle(e.section, e.right)}`,
+      departments: deptNames(e.departments),
+      term:
+        e.state === 'expired'
+          ? `срок закончился ${ruDate(e.until)}`
+          : e.until
+            ? `до ${ruDate(e.until)}`
+            : 'бессрочно',
+      addedBy: e.addedByName || '',
+      lastOpened: e.lastOpened,
+      userId: e.userId,
+      entryId: e.id,
+      path: sectionPath(e.section),
+    })),
+  ];
+  async function revoke(row: AccessTableRow) {
+    if (!row.entryId || !window.confirm(`Убрать доступ: ${row.name}, «${row.section}»?`)) return;
+    try {
+      await revokeSectionAccess(row.entryId);
+      setNotice(`Доступ убран: ${row.name}`);
+      await load();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Не удалось убрать доступ');
+    }
+  }
+  async function copyLink(path?: string) {
+    if (!path) return;
+    const url = `${window.location.origin}${path}`;
+    try {
+      await navigator.clipboard.writeText(url);
+      setNotice('Ссылка скопирована');
+    } catch {
+      window.prompt('Ссылка на раздел', url);
+    }
+  }
+  async function runCheck(userId: number | null) {
+    if (userId == null) return;
+    try {
+      setCheck(await checkSectionAccessStaff(userId));
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Не удалось проверить сотрудника');
+    }
+  }
+  return (
+    <div className="vlr-section-page vsa-page">
+      <section className="card glass-surface vlr-box" aria-label="Разделы">
+        <h2 className="vsa-title">Доступ к разделам</h2>
+        {!manager ? <p className="vlr-hint">Экран открыт для просмотра. Менять доступ может И.С. Костюкович.</p> : null}
+        {notice ? <p className="vlr-ok">{notice}</p> : null}
+        {error ? <p className="err">{error}</p> : null}
+        <div className="vlr-scroll">
+          <table className="vlr-table">
+            <thead>
+              <tr>
+                <th>Раздел</th>
+                <th>Кому открыт</th>
+                <th className="vlr-num">Добавлено людей</th>
+              </tr>
+            </thead>
+            <tbody>
+              {data.sections.map((s) => (
+                <tr key={s.id}>
+                  <td>{s.title}</td>
+                  <td>
+                    {s.link ? (
+                      <>
+                        {s.now} · <a href={s.link}>открыть настройку</a>
+                      </>
+                    ) : s.mode ? (
+                      s.mode === 'all' ? `всем${s.now !== 'всем' ? ` (${s.now})` : ''}` : 'только выбранным'
+                    ) : (
+                      s.now
+                    )}
+                    {!s.link && !s.configurable ? <div className="vlr-muted">выдача с этого экрана во втором выпуске</div> : null}
+                  </td>
+                  <td className="vlr-num">{s.link ? '' : s.people}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </section>
+      {manager ? <SectionAccessAdd data={data} onAdded={async (m) => { setNotice(m); await load(); }} onCheck={(id) => void runCheck(id)} /> : null}
+      {check ? (
+        <section className="card glass-surface vlr-box" aria-label="Проверка сотрудника">
+          <h3 className="vsa-subtitle">
+            Проверка: {check.user.name} <span className="vlr-muted">{check.user.email}</span>
+          </h3>
+          <p>
+            <strong>Видит:</strong> {check.sees.length ? check.sees.map((x) => `${x.title} (${x.detail})`).join('; ') : 'ничего из списка'}
+          </p>
+          <p>
+            <strong>Не видит:</strong> {check.notSees.length ? check.notSees.map((x) => `${x.title}: ${x.reason}`).join('; ') : 'всё видит'}
+          </p>
+          <button type="button" className="btn btn-sm" onClick={() => setCheck(null)}>
+            Скрыть
+          </button>
+        </section>
+      ) : null}
+      <section className="card glass-surface vlr-box" aria-label="Кому открыт доступ">
+        <h3 className="vsa-subtitle">Кому открыт доступ</h3>
+        <div className="vlr-scroll">
+          <table className="vlr-table">
+            <thead>
+              <tr>
+                <th>Сотрудник</th>
+                <th>Почта</th>
+                <th>Раздел</th>
+                <th>Кафедры</th>
+                <th>Срок</th>
+                <th>Кем добавлен</th>
+                <th>Последний раз открывал раздел</th>
+                <th />
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((r) => (
+                <tr key={r.key}>
+                  <td>{r.name}</td>
+                  <td>{r.email}</td>
+                  <td>{r.section}</td>
+                  <td>{r.departments}</td>
+                  <td>{r.term === 'всегда' ? <span className="vsa-badge">всегда</span> : r.term}</td>
+                  <td>{r.addedBy}</td>
+                  <td>{r.lastOpened ? moscowDateTime(r.lastOpened) : 'ещё не открывал'}</td>
+                  <td className="vsa-actions">
+                    <button type="button" className="vcr-link" onClick={() => void copyLink(r.path)}>
+                      Скопировать ссылку
+                    </button>
+                    {r.userId != null ? (
+                      <button type="button" className="vcr-link" onClick={() => void runCheck(r.userId)}>
+                        Проверить
+                      </button>
+                    ) : null}
+                    {manager && r.entryId ? (
+                      <button type="button" className="vcr-link vsa-danger" onClick={() => void revoke(r)}>
+                        Убрать доступ
+                      </button>
+                    ) : null}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </section>
+      <section className="card glass-surface vlr-box" aria-label="Журнал">
+        <h3 className="vsa-subtitle">Журнал (последние 50 изменений)</h3>
+        {data.log.length ? (
+          <ul className="vlr-history">
+            {data.log.map((l, i) => (
+              <li key={`${l.at}-${i}`}>
+                {moscowDateTime(l.at)} · {l.byName || 'сотрудник'} · {l.action === 'add' ? 'открыл доступ' : l.action === 'revoke' ? 'убрал доступ' : l.action}
+                {l.userName ? `: ${l.userName}` : ''}
+                {l.section ? `, «${sectionTitle(l.section)}»` : ''}
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <p className="vlr-muted">Изменений пока нет.</p>
+        )}
+      </section>
+    </div>
+  );
+}
+
+function SectionAccessAdd({
+  data,
+  onAdded,
+  onCheck,
+}: {
+  data: SectionAccessScreenData;
+  onAdded: (message: string) => Promise<void>;
+  onCheck: (userId: number) => void;
+}) {
+  const configurable = data.sections.filter((s) => s.configurable);
+  const [query, setQuery] = useState('');
+  const [found, setFound] = useState<SectionAccessFound[]>([]);
+  const [person, setPerson] = useState<SectionAccessFound | null>(null);
+  const [sectionId, setSectionId] = useState(configurable[0]?.id || '');
+  const section = configurable.find((s) => s.id === sectionId) || configurable[0];
+  const [right, setRight] = useState(section?.rights?.[0]?.id || '');
+  const [allDepartments, setAllDepartments] = useState(false);
+  const [departments, setDepartments] = useState<string[]>([]);
+  const [until, setUntil] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  useEffect(() => {
+    const q = query.trim();
+    if (q.length < 2) {
+      setFound([]);
+      return;
+    }
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      searchSectionAccessStaff(q)
+        .then((r) => {
+          if (!cancelled) setFound(r.people);
+        })
+        .catch((e) => {
+          if (!cancelled) setError(e instanceof Error ? e.message : 'Поиск не удался');
+        });
+    }, 300);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [query]);
+  if (!section) return null;
+  const twoAccounts = found.some((p) => p.twoAccounts);
+  const ready = Boolean(person && right && (!section.departments || allDepartments || departments.length));
+  async function submit() {
+    if (!person || !section) return;
+    if (section.allDepartmentsWarning && !window.confirm('Сотрудник увидит результаты всех кафедр. Если нужна одна кафедра, выберите «Отчёты по урокам кафедры»')) return;
+    setBusy(true);
+    setError('');
+    try {
+      await addSectionAccess({
+        section: section.id,
+        right,
+        userId: person.id,
+        departments: section.departments ? (allDepartments ? null : departments) : [],
+        until: until || null,
+      });
+      setPerson(null);
+      setQuery('');
+      setDepartments([]);
+      setAllDepartments(false);
+      setUntil('');
+      await onAdded(`Доступ открыт: ${person.name}, «${section.title}»`);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Не удалось открыть доступ');
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <section className="card glass-surface vlr-box" aria-label="Добавить">
+      <h3 className="vsa-subtitle">Добавить</h3>
+      <div className="vlr-toolbar">
+        <label>
+          Сотрудник{' '}
+          <input type="search" value={query} placeholder="фамилия, от двух букв" onChange={(e) => { setQuery(e.target.value); setPerson(null); }} />
+        </label>
+      </div>
+      {found.length && !person ? (
+        <ul className="vsa-found">
+          {found.map((p) => (
+            <li key={p.id}>
+              <button type="button" className="vcr-link" onClick={() => setPerson(p)}>
+                {p.name}
+              </button>{' '}
+              <span className="vlr-muted">{p.email}</span>
+              {p.twoAccounts ? <span className="vsa-two"> · две учётные записи</span> : null}
+            </li>
+          ))}
+        </ul>
+      ) : null}
+      {twoAccounts && !person ? <p className="vlr-warning">У сотрудника две учётные записи. Уточните, с какой почтой он входит</p> : null}
+      {query.trim().length >= 2 && !found.length && !person ? <p className="vlr-muted">Никого не нашли.</p> : null}
+      {person ? (
+        <p>
+          <strong>{person.name}</strong> <span className="vlr-muted">{person.email}</span>{' '}
+          <button type="button" className="vcr-link" onClick={() => onCheck(person.id)}>
+            Проверить сотрудника
+          </button>
+        </p>
+      ) : null}
+      <div className="vlr-toolbar">
+        <label>
+          Раздел{' '}
+          <select
+            value={section.id}
+            onChange={(e) => {
+              const next = configurable.find((s) => s.id === e.target.value);
+              setSectionId(e.target.value);
+              setRight(next?.rights?.[0]?.id || '');
+            }}
+          >
+            {configurable.map((s) => (
+              <option key={s.id} value={s.id}>
+                {s.title}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label>
+          Право{' '}
+          <select value={right} onChange={(e) => setRight(e.target.value)}>
+            {(section.rights || []).map((r) => (
+              <option key={r.id} value={r.id}>
+                {r.title}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label>
+          Срок до{' '}
+          <input type="date" value={until} min={moscowToday()} onChange={(e) => setUntil(e.target.value)} />
+          <span className="vlr-muted"> {until ? '' : 'бессрочно'}</span>
+        </label>
+      </div>
+      {section.departments ? (
+        <fieldset className="vsa-departments">
+          <legend>Кафедры</legend>
+          <label className="vsa-all">
+            <input type="checkbox" checked={allDepartments} onChange={(e) => setAllDepartments(e.target.checked)} /> Все кафедры
+          </label>
+          {data.departments.map((d) => (
+            <label key={d.id}>
+              <input
+                type="checkbox"
+                disabled={allDepartments}
+                checked={!allDepartments && departments.includes(d.id)}
+                onChange={(e) => setDepartments((list) => (e.target.checked ? [...list, d.id] : list.filter((x) => x !== d.id)))}
+              />{' '}
+              {d.name}
+            </label>
+          ))}
+        </fieldset>
+      ) : null}
+      {error ? <p className="err">{error}</p> : null}
+      <button type="button" className="btn btn-primary" disabled={!ready || busy} onClick={() => void submit()}>
+        Открыть доступ
+      </button>
+    </section>
   );
 }

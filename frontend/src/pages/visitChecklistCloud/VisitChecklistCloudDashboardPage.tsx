@@ -69,6 +69,8 @@ import {
   teacherAiReportCopyText,
 } from './VisitChecklistAiReport';
 import './visitChecklistCloud.css';
+import { getMySections } from '../../api/visitReportDelivery';
+import { SectionAccessScreen } from '../../components/visitReportDelivery/VisitReportSend';
 
 const VisitChecklistPdfBuilderDialog = lazy(() => import('./pdfBuilder/VisitChecklistPdfBuilderDialog'));
 
@@ -122,6 +124,20 @@ function LegacyVisitChecklistCloudDashboardPage({
   onDirectorSummary: (shown: boolean) => void;
 }) {
   const showArchive = canArchive && archiveOpen;
+  // «Доступ к разделам» (ТЗ 1, 23.12.2026): кнопку видят И.С. Костюкович и двое наблюдающих; решает сервер.
+  const [sectionAccessRole, setSectionAccessRole] = useState<'manager' | 'viewer' | null>(null);
+  const [sectionAccessOpen, setSectionAccessOpen] = useState(false);
+  useEffect(() => {
+    let cancelled = false;
+    getMySections()
+      .then((mine) => {
+        if (!cancelled) setSectionAccessRole(mine.sectionAccess);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, []);
   const [searchParams, setSearchParams] = useSearchParams();
   const projectParam = searchParams.get('project');
   const teacherParam = searchParams.get('teacher');
@@ -476,13 +492,21 @@ function LegacyVisitChecklistCloudDashboardPage({
         ) : null}
         {projectId && !liveReady ? <p role="status">Загружаем ответы для сводки…</p> : null}
         {projectId && liveReady && !liveLoadErr ? <VisitChecklistReportDashboard projectId={projectId} responses={liveResponses} checklist={liveChecklist} directory={liveDirectory || defaultSeed.directory} staffUnits={liveStaffUnits} canEditResponses={canEditResponses} canViewDynamics={canViewDynamics} reportPdf={reportPdf} onResponseEdited={(saved) => setLiveResponses((rows) => rows.map((r) => (r.id === saved.id ? saved : r)))} /> : null}
-        {canArchive ? (
+        {canArchive || sectionAccessRole ? (
           <p className={`vcd-archive-link ${VCD_PDF_HIDE_CLASS}`}>
-            <button type="button" className="vcr-link" aria-expanded={archiveOpen} onClick={onToggleArchive}>
-              Архив и настройки
-            </button>
+            {canArchive ? (
+              <button type="button" className="vcr-link" aria-expanded={archiveOpen} onClick={onToggleArchive}>
+                Архив и настройки
+              </button>
+            ) : null}
+            {sectionAccessRole ? (
+              <button type="button" className="vcr-link vsa-open" aria-expanded={sectionAccessOpen} onClick={() => setSectionAccessOpen((v) => !v)}>
+                Доступ к разделам
+              </button>
+            ) : null}
           </p>
         ) : null}
+        {sectionAccessRole && sectionAccessOpen ? <div className={VCD_PDF_HIDE_CLASS}><SectionAccessScreen /></div> : null}
         {showArchive ? (
         <details className="card glass-surface" style={{ padding: '1rem' }}>
           <summary style={{ cursor: 'pointer', fontWeight: 600 }}>Архивная аналитика и отчёты по прежней шкале</summary>

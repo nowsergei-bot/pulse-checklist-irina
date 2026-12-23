@@ -1311,3 +1311,17 @@
   .vlr-head { flex-direction: column; }
   .vlr-paper { padding: 1rem; }
 }
+
+/* «Доступ к разделам» (ТЗ 1, 23.12.2026) */
+.vsa-open { margin-left: 1.25rem; }
+.vsa-title { margin: 0 0 0.75rem; font-size: 1.25rem; }
+.vsa-subtitle { margin: 0 0 0.6rem; font-size: 1.05rem; font-weight: 600; }
+.vsa-actions { white-space: nowrap; }
+.vsa-actions .vcr-link + .vcr-link { margin-left: 0.75rem; }
+.vsa-danger { color: #a4262c; }
+.vsa-badge { display: inline-block; padding: 0.05rem 0.5rem; border-radius: 999px; background: #f3e6e8; color: #7a1f2b; font-size: 0.85rem; }
+.vsa-found { list-style: none; margin: 0 0 0.75rem; padding: 0; display: grid; gap: 0.3rem; }
+.vsa-departments { border: 1px solid #ecdde0; border-radius: 10px; padding: 0.6rem 0.8rem; margin: 0 0 0.9rem; display: grid; grid-template-columns: repeat(auto-fill, minmax(16rem, 1fr)); gap: 0.35rem 1rem; }
+.vsa-departments legend { padding: 0 0.3rem; color: #595959; }
+.vsa-departments .vsa-all { grid-column: 1 / -1; font-weight: 600; }
+.vsa-two { color: #a4262c; font-size: 0.88rem; }

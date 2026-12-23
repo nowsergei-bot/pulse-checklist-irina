@@ -90,7 +90,7 @@ export async function downloadVisitReportExcel(params: URLSearchParams, kind: 'f
 
 export type LessonReportsSection = {
   project_id: number;
-  access: { all: boolean; departments: string[]; canSend: boolean; canSetFormat: boolean };
+  access: { all: boolean; departments: string[]; canSend: boolean; sendAll?: boolean; sendDepartments?: string[]; canSetFormat: boolean };
   sendingEnabled: boolean;
   format: TeacherReportFormat;
   formatLog?: { at: string; by: string; value: TeacherReportFormat }[];
@@ -196,20 +196,51 @@ export async function getMyLessonReports(): Promise<{ lessonReports: MyLessonRep
 }
 
 /**
- * Меню кабинета строится без запросов: страницы чек-листа (форма, «Моя обратная связь», аналитика)
- * спрашивают сервер, открыт ли раздел «Отчёты по урокам кафедры», и запоминают ответ для пункта меню.
- * Повторная проверка не чаще раза в 10 минут, поэтому новый доступ (или выпуск) подхватывается без выхода из кабинета.
+ * «Мои разделы» (ТЗ 1, 23.12.2026): один ответ сервера для всех пунктов меню чек-листа, с номером учётной записи.
+ * Спрашивается в фоне при построении меню и со страниц чек-листа, не чаще раза в 10 минут
+ * (или сразу, если ответ сохранён для другой учётной записи). Пока на сайте старый сервер, ответ берётся из /me.
  */
-const LESSON_REPORTS_MENU_RECHECK_MS = 10 * 60 * 1000;
+export type MySections = {
+  userId: number | null;
+  departmentReports: { allowed: boolean; all: boolean };
+  sectionAccess: 'manager' | 'viewer' | null;
+};
+export async function getMySections(): Promise<MySections> {
+  const res = await apiFetch(`${API_BASE}/api/visit-checklist-dashboard/teachers/__my_sections__`, { headers: adminHeaders() });
+  const data = await parseJson<{
+    user_id?: number | null;
+    sections?: { department_reports?: { allowed?: boolean; all?: boolean } };
+    section_access?: 'manager' | 'viewer' | null;
+    error?: string;
+    message?: string;
+  }>(res);
+  if (!res.ok || !data.sections) throw new Error(apiErrText(data, res.statusText));
+  const userId = Number(data.user_id);
+  return {
+    userId: Number.isFinite(userId) && userId > 0 ? userId : null,
+    departmentReports: {
+      allowed: data.sections.department_reports?.allowed === true,
+      all: data.sections.department_reports?.all === true,
+    },
+    sectionAccess: data.section_access === 'manager' || data.section_access === 'viewer' ? data.section_access : null,
+  };
+}
+
 let lessonReportsMenuCheck: Promise<void> | null = null;
 export function refreshLessonReportsMenu(force = false): Promise<void> {
   if (lessonReportsMenuCheck) return lessonReportsMenuCheck;
   lessonReportsMenuCheck = (async () => {
     try {
-      const { readLessonReportsMenu, cacheLessonReportsMenu } = await import('../lib/visitChecklistNav');
-      if (!force && Date.now() - readLessonReportsMenu().checkedAt < LESSON_REPORTS_MENU_RECHECK_MS) return;
-      const me = await getMyLessonReports();
-      cacheLessonReportsMenu({ allowed: me.lessonReportsAccess.allowed });
+      const { mySectionsRecheckDue, cacheLessonReportsMenu } = await import('../lib/visitChecklistNav');
+      if (!force && !mySectionsRecheckDue()) return;
+      try {
+        const mine = await getMySections();
+        cacheLessonReportsMenu({ allowed: mine.departmentReports.allowed, userId: mine.userId });
+      } catch {
+        const me = await getMyLessonReports();
+        cacheLessonReportsMenu({ allowed: me.lessonReportsAccess.allowed });
+      }
+      if (typeof window !== 'undefined') window.dispatchEvent(new Event('pulse:visit-checklist-menu'));
     } catch {
       /* сеть или сервер: пункт меню остаётся как был, раздел по-прежнему открывается по ссылке */
     } finally {
@@ -218,3 +249,75 @@ export function refreshLessonReportsMenu(force = false): Promise<void> {
   })();
   return lessonReportsMenuCheck;
 }
+
+/* ───────────── «Доступ к разделам» (ТЗ 1, 23.12.2026) ───────────── */
+
+export type SectionAccessRight = { id: string; title: string };
+export type SectionAccessSectionRow = {
+  id: string;
+  title: string;
+  rights?: SectionAccessRight[];
+  modes?: boolean;
+  configurable?: boolean;
+  departments?: boolean;
+  allDepartmentsWarning?: boolean;
+  now: string;
+  path?: string;
+  link?: string;
+  mode: 'all' | 'selected' | null;
+  people: number;
+};
+export type SectionAccessPerson = { id: number; name: string; email: string };
+export type SectionAccessEntryRow = {
+  id: string;
+  section: string;
+  right: string;
+  userId: number;
+  departments: string[] | null;
+  from: string | null;
+  until: string | null;
+  addedAt: string | null;
+  state: 'active' | 'expired' | 'pending' | 'revoked';
+  user: SectionAccessPerson | null;
+  addedByName: string | null;
+  lastOpened: string | null;
+};
+export type SectionAccessScreenData = {
+  role: 'manager' | 'viewer';
+  sections: SectionAccessSectionRow[];
+  departments: { id: string; name: string }[];
+  entries: SectionAccessEntryRow[];
+  always: { section: string; key: string; userId: number | null; name: string; email: string; lastOpened: string | null }[];
+  assigned: { section: string; user: SectionAccessPerson | null; departments: string[]; lastOpened: string | null }[];
+  log: { at: string; by: number | null; byName: string | null; action: string; entryId: string | null; section: string | null; userName: string | null }[];
+};
+export type SectionAccessFound = SectionAccessPerson & { twoAccounts: boolean };
+export type SectionAccessCheck = {
+  user: SectionAccessPerson;
+  sees: { section: string; title: string; detail: string }[];
+  notSees: { section: string; title: string; reason: string; link?: string }[];
+};
+
+const SECTION_ACCESS_URL = `${API_BASE}/api/visit-checklist-dashboard/teachers/__section_access__`;
+export const getSectionAccessScreen = () => lessonReportsCall<SectionAccessScreenData>(SECTION_ACCESS_URL);
+export const searchSectionAccessStaff = (q: string) =>
+  lessonReportsCall<{ people: SectionAccessFound[] }>(`${SECTION_ACCESS_URL}?q=${encodeURIComponent(q)}`);
+export const checkSectionAccessStaff = (userId: number) =>
+  lessonReportsCall<SectionAccessCheck>(`${SECTION_ACCESS_URL}?check=${encodeURIComponent(String(userId))}`);
+export const addSectionAccess = (body: {
+  section: string;
+  right: string;
+  userId: number;
+  departments: string[] | null;
+  until: string | null;
+}) =>
+  lessonReportsCall<{ ok: boolean }>(SECTION_ACCESS_URL, {
+    action: 'add',
+    section: body.section,
+    right: body.right,
+    user_id: body.userId,
+    ...(body.departments === null ? { all_departments: true } : { departments: body.departments }),
+    until: body.until,
+  });
+export const revokeSectionAccess = (entryId: string) =>
+  lessonReportsCall<{ ok: boolean }>(SECTION_ACCESS_URL, { action: 'revoke', entry_id: entryId });
