@@ -13,6 +13,8 @@ import {
   COMPACT_LIST_SIZE,
   observerLevel,
   observerRatingIndex,
+  observerLessonIndex,
+  observerLessonCell,
   visitLevelLabels,
   LEVEL_LIMIT,
   levelLimitCodes,
@@ -615,12 +617,25 @@ test("observer rating index: old answers mapped, lesson mean rounded to the near
   assert.equal(observerRatingIndex(null), -1);
   assert.equal(LEVELS[observerRatingIndex(3.5)], "Высокий");
   assert.equal(LEVELS[observerRatingIndex(3.4)], "Средний");
-  // Урок с двумя наблюдателями: «высокий» и «средний» → 3,5 → «высокий»; у каждого своя строка.
+  // Урок с двумя наблюдателями «высокий» и «средний»: плашка как в PDF (ТЗ 25.12.2026), самая низкая и все в скобках.
   const lesson = lessonObservations([
     { ...make(4, 80, 100, "a", "L1"), rating: 4 },
     { ...make(5, 70, 100, "a", "L1"), rating: 3 },
   ])[0];
-  assert.equal(visitLevelLabels(lesson)[1], "наблюдатель: высокий");
+  assert.equal(visitLevelLabels(lesson)[1], "наблюдатель: средний (высокий, средний)");
+  assert.equal(LEVELS[observerLessonIndex(lesson)], "Средний");
+  assert.equal(observerLessonCell(lesson), "Средний (высокий, средний)");
+  // Среднее по наблюдателям для итогов не меняется.
+  assert.equal(LEVELS[observerRatingIndex(lesson.rating)], "Высокий");
+  // Одинаковые оценки или один наблюдатель: прежний вид.
+  const same = lessonObservations([
+    { ...make(6, 80, 100, "a", "L2"), rating: 4 },
+    { ...make(7, 70, 100, "a", "L2"), rating: 4 },
+  ])[0];
+  assert.equal(visitLevelLabels(same)[1], "наблюдатель: высокий");
+  assert.equal(observerLessonCell(same), "Высокий");
+  assert.equal(observerLessonCell({ ...make(8, 80, 100), rating: 3 }), "Средний");
+  assert.equal(observerLessonCell({ ...make(9, 80, 100), self: true, rating: 3 }), "");
 });
 test("observer rating is read from 12.1 in form 4.1 and from 10.1 in old checklists", () => {
   const formV41 = JSON.parse(

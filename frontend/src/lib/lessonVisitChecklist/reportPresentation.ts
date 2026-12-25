@@ -90,10 +90,29 @@ export function visitLevelLabels(visit: ReportVisit): string[] {
     out.push(
       `по баллам: ${LEVELS[score].toLocaleLowerCase("ru")}${limit.length ? ` (ограничен: ${limit.join(", ")})` : ""}`,
     );
-  const observer = visit.self ? -1 : observerRatingIndex(visit.rating);
-  if (observer >= 0)
-    out.push(`наблюдатель: ${LEVELS[observer].toLocaleLowerCase("ru")}`);
+  if (observerLessonIndex(visit) >= 0) out.push(observerSummaryText(visitObserverLevels(visit)));
   return out;
+}
+
+/** Оценки наблюдателей урока (или одного чек-листа) по порядку наблюдений; -1 без оценки. Самоанализ без оценки. */
+export function visitObserverLevels(visit: ReportVisit): number[] {
+  if (visit.self) return [];
+  const observations = visit.observations?.length ? visit.observations : [visit];
+  return observations.filter((v) => !v.self).map((v) => observerRatingIndex(v.rating));
+}
+
+/** Плашка наблюдателя у урока, как в PDF «Отчёт по уроку» (ТЗ 25.12.2026): самая низкая оценка; -1 без оценок. */
+export function observerLessonIndex(visit: ReportVisit): number {
+  const rated = visitObserverLevels(visit).filter((i) => i >= 0);
+  return rated.length ? Math.min(...rated) : -1;
+}
+
+/** Excel «Оценка наблюдателя» урока: «Средний (высокий, средний)», если оценки разные; иначе одно слово. */
+export function observerLessonCell(visit: ReportVisit): string {
+  const lowest = observerLessonIndex(visit);
+  if (lowest < 0) return "";
+  const text = observerSummaryText(visitObserverLevels(visit)).replace(/^наблюдатель: /, "");
+  return text.charAt(0).toLocaleUpperCase("ru") + text.slice(1);
 }
 
 /**
@@ -2612,6 +2631,18 @@ export function lessonLevelIndex(data: Pick<LessonPdfData, "scoreLevel" | "obser
   return levels.length ? Math.min(...levels) : -1;
 }
 
+/**
+ * Уровень урока везде одинаково (экраны «Сводки», Excel аналитики и кафедры, PDF, отчёт учителю):
+ * меньший из уровня по баллам с ограничителем и самой низкой оценки наблюдателя; -1 без оценок.
+ */
+export function visitLessonLevelIndex(lesson: ReportVisit): number {
+  const observations = lesson.observations?.length ? lesson.observations : [lesson];
+  return lessonLevelIndex({
+    scoreLevel: effectiveLevelIndex(lesson),
+    observerLevels: observations.map((v) => observerRatingIndex(v.rating)),
+  });
+}
+
 /** Урок с наблюдениями по порядку отправки (номер чек-листа растёт с отправкой). */
 function inSendOrder(lesson: ReportVisit): ReportVisit {
   const observations = [...(lesson.observations?.length ? lesson.observations : [lesson])].sort((a, b) => a.id - b.id);
@@ -3166,7 +3197,7 @@ export function departmentPeriodWorkbook(p: {
   ).sort(lessonDateKey);
   const support = attentionTeachers(teachers);
   const average = schoolAverage(rows);
-  const levelOf = (l: ReportVisit) => lessonLevelIndex(lessonPdfData(l));
+  const levelOf = visitLessonLevelIndex;
   const levels = LEVELS.map((_, i) => lessons.filter((l) => levelOf(l) === i).length);
   const observerLower = lessons.filter((l) => mismatchByDirection(l).lower).length;
   const supportByGroup = { A: 0, B: 0, C: 0 } as Record<AttentionGroup, number>;
@@ -3299,7 +3330,8 @@ export function departmentPeriodWorkbook(p: {
   // Лист 6: пункты по полным и предварительным урокам кафедры, как вкладка «Критерии урока» (сигнальные оценки).
   const itemStats = new Map<string, { max: number; percents: number[]; byTeacher: Map<string, number[]> }>();
   for (const l of lessons)
-    for (const i of signalItems(l.score.items.filter((x) => x.value != null && !x.na))) {
+    // Без пунктов с баллом по отметке формы (3.5, 5.2, 5.3), как «Зоны роста» на «Сводке».
+    for (const i of attentionSignalItems(l.score.items.filter((x) => x.value != null && !x.na))) {
       if (!i.max) continue;
       const st = itemStats.get(i.code) || { max: i.max, percents: [] as number[], byTeacher: new Map<string, number[]>() };
       const pct = (i.value! / i.max) * 100;

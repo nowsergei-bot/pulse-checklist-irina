@@ -44,6 +44,10 @@ import {
   levelOutlineStyle,
   LEVELS,
   observerRatingIndex,
+  observerLessonIndex,
+  observerLessonCell,
+  observerSummaryText,
+  visitObserverLevels,
   discrepancies,
   displayScore,
   fullLessonCount,
@@ -71,6 +75,7 @@ import {
   ATTENTION_GROUP_NAMES,
   unmatchedTeacherVisits,
   effectiveLevelIndex,
+  visitLessonLevelIndex,
   lessonAttention,
   LEVEL_LIMIT,
   levelLimitCodes,
@@ -250,12 +255,15 @@ function ObserverBadge({ rows }: { rows: ReportVisit[] }) {
     </span>
   );
 }
-/** Плашка оценки наблюдателя у посещения или урока (у урока среднее по наблюдателям, округлённое до уровня). */
+/**
+ * Плашка оценки наблюдателя у посещения или урока, как в PDF «Отчёт по уроку» (ТЗ 25.12.2026):
+ * самая низкая оценка, в скобках все оценки, если они разные; цвет по самой низкой.
+ */
 function ObserverRatingBadge({ visit }: { visit: ReportVisit }) {
-  const i = visit.self ? -1 : observerRatingIndex(visit.rating);
+  const i = observerLessonIndex(visit);
   return i < 0 ? null : (
     <span className="vcr-level vcr-level--observer" style={levelOutlineStyle(i)}>
-      наблюдатель: {LEVELS[i].toLocaleLowerCase("ru")}
+      {observerSummaryText(visitObserverLevels(visit))}
     </span>
   );
 }
@@ -480,19 +488,18 @@ function LevelChart({
   const series = LEVELS.map((label, i) => ({
     label,
     i,
+    // Уровень урока: меньший из уровня по баллам с ограничителем и оценки наблюдателя (как в PDF и Excel).
     full: lessons.filter(
-      (v) => v.score.total != null && levelIndex(scorePercent(v)) === i,
+      (v) => v.score.total != null && visitLessonLevelIndex(v) === i,
     ).length,
     partial: lessons.filter(
-      (v) => v.score.total == null && levelIndex(preliminaryPercent(v)) === i,
+      (v) => v.score.total == null && visitLessonLevelIndex(v) === i,
     ).length,
   }));
   const { top, ticks } = niceAxis(
       Math.max(1, ...series.map((s) => s.full + s.partial)),
     ),
-    without = lessons.filter(
-      (v) => levelIndex(scorePercent(v) ?? preliminaryPercent(v)) < 0,
-    ).length;
+    without = lessons.filter((v) => visitLessonLevelIndex(v) < 0).length;
   if (!lessons.length)
     return (
       <section className="vcr-panel vcr-panel--short">
@@ -2506,7 +2513,7 @@ export default function VisitChecklistReportDashboard({
     list.filter(
       (v) =>
         !level ||
-        LEVELS[levelIndex(scorePercent(v) ?? preliminaryPercent(v))] === level,
+        LEVELS[visitLessonLevelIndex(v)] === level,
     );
   const filteredLessons = criterionCode
     ? byLevel(lessonsWithLowItem(lessons, criterionCode))
@@ -3343,9 +3350,9 @@ export default function VisitChecklistReportDashboard({
           Статус: v.score.total == null ? "Предварительно" : "Полный",
           "Уровень по баллам":
             LEVELS[levelIndex(scorePercent(v) ?? preliminaryPercent(v))] ?? "",
-          // У урока с несколькими наблюдателями среднее, округлённое до уровня; без оценки пусто.
-          "Оценка наблюдателя": LEVELS[observerRatingIndex(v.rating)] ?? "",
-          "Уровень урока": LEVELS[effectiveLevelIndex(v)] ?? "",
+          // Как плашка урока и PDF: самая низкая оценка, в скобках все, если они разные; без оценки пусто.
+          "Оценка наблюдателя": observerLessonCell(v),
+          "Уровень урока": LEVELS[visitLessonLevelIndex(v)] ?? "",
           "Уровень ограничен": levelLimitCodes(v).join(", "),
           Расхождение: mismatchText(v),
         })),

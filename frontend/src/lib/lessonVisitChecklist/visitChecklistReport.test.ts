@@ -2550,3 +2550,41 @@ test("справочник 21.12 в seed: охват 165, у трёх запис
   const backend = JSON.parse(readFileSync(new URL("../../../../backend/functions/data/visit-checklist-default-seed.json", import.meta.url), "utf8"));
   assert.deepEqual(backend.directory, d);
 });
+
+/* ───── 23.12.2026: уровень урока везде одинаково, Excel кафедры без пунктов по отметке формы ───── */
+import {
+  visitLessonLevelIndex as lessonLevel23,
+  lessonLevelIndex as pdfLevel23,
+  lessonPdfData as pdfData23,
+  LEVELS as LEVELS23,
+} from "./reportPresentation.ts";
+import { lessonObservations as lessons23 } from "./visitChecklistReport.ts";
+
+test("уровень урока: баллы «очень высокий», наблюдатель «высокий» везде дают «высокий»", () => {
+  const rows = [visit21(51, "b", "2026-12-10", "Наблюдатель Один Тестович", {}, { "12.1": "высокий" })];
+  const report = buildLessonReport(rows, formAll, dir21, at12);
+  const [lesson] = lessons23(report.visits);
+  assert.equal(LEVELS23[lessonLevel23(lesson)], "Высокий");
+  assert.equal(lessonLevel23(lesson), pdfLevel23(pdfData23(lesson)));
+  const book = departmentPeriodWorkbook({ report, directory: dir21, department: "Кафедра математики", from: "2026-12-01", to: "2026-12-31" });
+  const [head, row] = book.sheets.find((s) => s.name === "Уроки")!.rows;
+  assert.equal(row[head.indexOf("Уровень по баллам")], "Очень высокий");
+  assert.equal(row[head.indexOf("Уровень урока")], "Высокий");
+  // Экран «Сводки» (диаграмма «Уроков по уровням», фильтр уровня) и Excel аналитики «Уровень урока» берут ту же функцию.
+  const dash = readFileSync(new URL("../../components/VisitChecklistReportDashboard.tsx", import.meta.url), "utf8");
+  assert.match(dash, /"Уровень урока": LEVELS\[visitLessonLevelIndex\(v\)\]/);
+  assert.match(dash, /v\.score\.total != null && visitLessonLevelIndex\(v\) === i/);
+  assert.match(dash, /LEVELS\[visitLessonLevelIndex\(v\)\] === level/);
+});
+
+test("Excel кафедры, «Сильные и слабые пункты»: без 3.5, 5.2, 5.3 (отметка формы), как «Зоны роста»", () => {
+  const rows = [
+    visit21(61, "a", "2026-12-10", "Наблюдатель Один Тестович", {}, { "3.5": "отсутствуют", "5.2": "отсутствует" }),
+    visit21(62, "b", "2026-12-11", "Наблюдатель Один Тестович", {}, { "3.5": "отсутствуют", "5.2": "отсутствует" }),
+  ];
+  const report = buildLessonReport(rows, formAll, dir21, at12);
+  const book = departmentPeriodWorkbook({ report, directory: dir21, department: "Кафедра математики", from: "2026-12-01", to: "2026-12-31" });
+  const sheet = book.sheets.find((s) => s.name === "Сильные и слабые пункты")!.rows.slice(1);
+  assert.ok(sheet.length > 0);
+  for (const code of ["3.5", "5.2", "5.3"]) assert.ok(!sheet.some((r) => String(r[0]).startsWith(`${code} `)), code);
+});
