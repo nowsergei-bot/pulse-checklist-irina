@@ -688,3 +688,53 @@ test('правка 5: феноменальный чек-лист: пункт д�
   assert.equal(sheet.rows[1][sheet.rows[1].length - 1], '26.11.2026, 10:15');
   assert.equal(sheet.rows[2][sheet.rows[2].length - 1], '');
 });
+
+import { publicResponseRequest, sendPublicResponse, type PublicResponseResult } from './publicForm.ts';
+
+const formBody = { general: { visit_format: 'очно' }, answers: { q: 'x' } };
+
+test('отправка чек-листа в режиме «всем»: запрос как раньше, только Content-Type, без токена и cookies', () => {
+  const req = publicResponseRequest(formBody, false, { bearer: 'tab-token', csrf: 'c' });
+  assert.equal(req.method, 'POST');
+  assert.deepEqual(req.headers, { 'Content-Type': 'application/json' });
+  assert.equal('credentials' in req, false);
+  assert.deepEqual(JSON.parse(String(req.body)), formBody);
+});
+
+test('отправка чек-листа в режиме «только выбранным»: по правилу withSessionInit', () => {
+  // Есть токен вкладки: Authorization, cookies не шлём.
+  const bearer = publicResponseRequest(formBody, true, { bearer: 'tab-token', csrf: 'c' });
+  assert.deepEqual(bearer.headers, { 'Content-Type': 'application/json', Authorization: 'Bearer tab-token' });
+  assert.equal(bearer.credentials, 'omit');
+  // Токена нет: сессия в cookie, с X-CSRF-Token, если он есть.
+  const cookie = publicResponseRequest(formBody, true, { bearer: '', csrf: 'csrf-1' });
+  assert.deepEqual(cookie.headers, { 'Content-Type': 'application/json', 'X-CSRF-Token': 'csrf-1' });
+  assert.equal(cookie.credentials, 'include');
+  const bare = publicResponseRequest(formBody, true, {});
+  assert.deepEqual(bare.headers, { 'Content-Type': 'application/json' });
+  assert.equal(bare.credentials, 'include');
+});
+
+test('отправка чек-листа: режим переключили при открытой форме, 403 needs_login, один повтор с сессией', async () => {
+  const calls: boolean[] = [];
+  const reply = (r: PublicResponseResult) => async (withSession: boolean) => {
+    calls.push(withSession);
+    return withSession ? { ok: true, status: 201, data: { response: { id: 1 } } } : r;
+  };
+  const needsLogin = { ok: false, status: 403, data: { needs_login: true, message: 'Войдите в Пульс, чтобы заполнить чек-лист' } };
+  const ok = await sendPublicResponse(reply(needsLogin), false);
+  assert.equal(ok.status, 201);
+  assert.deepEqual(calls, [false, true]);
+  // Повтор ровно один: если и с сессией needs_login, ошибка уходит странице.
+  calls.length = 0;
+  const twice = await sendPublicResponse(async (w) => (calls.push(w), needsLogin), false);
+  assert.equal(twice.status, 403);
+  assert.deepEqual(calls, [false, true]);
+  // Уже с сессией или другой отказ: повтора нет.
+  calls.length = 0;
+  await sendPublicResponse(async (w) => (calls.push(w), needsLogin), true);
+  assert.deepEqual(calls, [true]);
+  calls.length = 0;
+  await sendPublicResponse(async (w) => (calls.push(w), { ok: false, status: 403, data: { message: 'Форма пока недоступна' } }), false);
+  assert.deepEqual(calls, [false]);
+});

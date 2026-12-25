@@ -18,6 +18,7 @@ import {
   cacheLessonReportsMenu,
   readLessonReportsMenu,
   mySectionsRecheckDue,
+  readScreenSectionsMenu,
   LESSON_REPORTS_SECTION_PATH,
 } from './visitChecklistNav.ts';
 
@@ -158,6 +159,10 @@ describe('«Отчёты по урокам кафедры» в меню', () => 
       assert.equal(mySectionsRecheckDue(Date.now(), 501), false);
       assert.equal(mySectionsRecheckDue(Date.now(), 502), true);
       assert.equal(mySectionsRecheckDue(Date.now() + 10 * 60 * 1000, 501), true);
+      // Просмотр аналитики и экрана директора с экрана «Доступ к разделам»: пункты меню, если оболочка их не дала.
+      cacheLessonReportsMenu({ allowed: false, userId: 501, analytics: true, director: false });
+      assert.deepEqual(readScreenSectionsMenu(501), { analytics: true, director: false });
+      assert.deepEqual(readScreenSectionsMenu(502), { analytics: false, director: false });
     } finally {
       delete (globalThis as { localStorage?: unknown }).localStorage;
     }

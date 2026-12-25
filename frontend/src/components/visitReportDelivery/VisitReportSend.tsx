@@ -15,6 +15,7 @@ import {
   getSectionAccessScreen,
   revokeSectionAccess,
   searchSectionAccessStaff,
+  setSectionMode,
   type SectionAccessCheck,
   type SectionAccessFound,
   type SectionAccessScreenData,
@@ -745,6 +746,22 @@ export function SectionAccessScreen() {
       setError(e instanceof Error ? e.message : 'Не удалось убрать доступ');
     }
   }
+  /** Правило 9 ТЗ: переключение на «только выбранным» с подтверждением; уже собранные листы не меняются. */
+  async function switchMode(s: SectionAccessScreenData['sections'][number]) {
+    const next = s.mode === 'all' ? 'selected' : 'all';
+    const question =
+      next === 'selected'
+        ? `«${s.title}»: только выбранным. Остальные не смогут его заполнить, в том числе по публичной ссылке. Уже собранные листы не меняются. Продолжить?`
+        : `«${s.title}»: открыть всем?`;
+    if (!window.confirm(question)) return;
+    try {
+      await setSectionMode(s.id, next);
+      setNotice(`«${s.title}»: ${next === 'all' ? 'открыт всем' : 'только выбранным'}`);
+      await load();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Не удалось переключить режим');
+    }
+  }
   async function copyLink(path?: string) {
     if (!path) return;
     const url = `${window.location.origin}${path}`;
@@ -789,11 +806,21 @@ export function SectionAccessScreen() {
                         {s.now} · <a href={s.link}>открыть настройку</a>
                       </>
                     ) : s.mode ? (
-                      s.mode === 'all' ? `всем${s.now !== 'всем' ? ` (${s.now})` : ''}` : 'только выбранным'
+                      <>
+                        {s.mode === 'all' ? `всем${s.now !== 'всем' ? ` (${s.now})` : ''}` : 'только выбранным'}
+                        {manager ? (
+                          <>
+                            {' · '}
+                            <button type="button" className="vcr-link" onClick={() => void switchMode(s)}>
+                              {s.mode === 'all' ? 'сделать «только выбранным»' : 'открыть всем'}
+                            </button>
+                          </>
+                        ) : null}
+                      </>
                     ) : (
                       s.now
                     )}
-                    {!s.link && !s.configurable ? <div className="vlr-muted">выдача с этого экрана во втором выпуске</div> : null}
+                    {s.id === 'phenomenon' ? <div className="vlr-muted">сценарные планы и аналитика появятся с разделом «Феноменальные уроки»</div> : null}
                   </td>
                   <td className="vlr-num">{s.link ? '' : s.people}</td>
                 </tr>
@@ -872,7 +899,16 @@ export function SectionAccessScreen() {
           <ul className="vlr-history">
             {data.log.map((l, i) => (
               <li key={`${l.at}-${i}`}>
-                {moscowDateTime(l.at)} · {l.byName || 'сотрудник'} · {l.action === 'add' ? 'открыл доступ' : l.action === 'revoke' ? 'убрал доступ' : l.action}
+                {moscowDateTime(l.at)} · {l.byName || 'сотрудник'} ·{' '}
+                {l.action === 'add'
+                  ? 'доступ открыт'
+                  : l.action === 'revoke'
+                    ? 'доступ убран'
+                    : l.action === 'mode_selected'
+                      ? 'только выбранным'
+                      : l.action === 'mode_all'
+                        ? 'открыто всем'
+                        : l.action}
                 {l.userName ? `: ${l.userName}` : ''}
                 {l.section ? `, «${sectionTitle(l.section)}»` : ''}
               </li>
@@ -936,14 +972,28 @@ function SectionAccessAdd({
     if (section.allDepartmentsWarning && !window.confirm('Сотрудник увидит результаты всех кафедр. Если нужна одна кафедра, выберите «Отчёты по урокам кафедры»')) return;
     setBusy(true);
     setError('');
+    const request = {
+      section: section.id,
+      right,
+      userId: person.id,
+      departments: section.departments ? (allDepartments ? null : departments) : [],
+      until: until || null,
+    };
     try {
-      await addSectionAccess({
-        section: section.id,
-        right,
-        userId: person.id,
-        departments: section.departments ? (allDepartments ? null : departments) : [],
-        until: until || null,
-      });
+      try {
+        await addSectionAccess(request);
+      } catch (e) {
+        // «Динамика» без «Аналитики посещений»: предложить оба раздела; отказ = записи нет (решение 24.12.2026).
+        if (!(e instanceof LessonReportError && e.status === 409 && e.details.needs_analytics === true)) throw e;
+        const both = window.confirm(
+          `${e.message}. Открыть оба раздела: «Аналитика посещений» (просмотр и Excel, все кафедры) и «Динамика»?`,
+        );
+        if (!both) {
+          setError('Доступ не открыт: без «Аналитики посещений» вкладку «Динамика» не видно');
+          return;
+        }
+        await addSectionAccess({ ...request, withAnalytics: true });
+      }
       setPerson(null);
       setQuery('');
       setDepartments([]);
@@ -977,6 +1027,12 @@ function SectionAccessAdd({
             </li>
           ))}
         </ul>
+      ) : null}
+      {section.id === 'dynamics' ? (
+        <p className="vlr-hint">Вкладка «Динамика» находится внутри аналитики посещений. Если у сотрудника нет к ней доступа, экран предложит открыть оба раздела.</p>
+      ) : null}
+      {section.modes && section.mode === 'all' ? (
+        <p className="vlr-hint">Чек-лист сейчас открыт всем: запись начнёт действовать, когда раздел станет «только выбранным».</p>
       ) : null}
       {twoAccounts && !person ? <p className="vlr-warning">У сотрудника две учётные записи. Уточните, с какой почтой он входит</p> : null}
       {query.trim().length >= 2 && !found.length && !person ? <p className="vlr-muted">Никого не нашли.</p> : null}

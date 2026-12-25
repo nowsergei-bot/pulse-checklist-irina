@@ -143,6 +143,17 @@ function visitDynamicsViewerKey(sessionUser, keys = VISIT_DYNAMICS_PERSON_KEYS) 
   return person && keys.includes(person.key) ? person.key : null;
 }
 
+/**
+ * Только просмотр «Динамики» (ТЗ 1, 23.12.2026): ключ из кода или действующая запись экрана «Доступ к разделам».
+ * Остальные места, которые открывает canViewVisitDynamics, на записи экрана не смотрят.
+ * screenEntries: activeSectionEntries(state, user.id, 'dynamics').
+ */
+function canViewDynamicsSection(sessionUser, viaAdminKey, screenEntries = []) {
+  if (viaAdminKey || !sessionUser) return false;
+  if (visitDynamicsViewerKey(sessionUser)) return true;
+  return (Array.isArray(screenEntries) ? screenEntries : []).some((e) => e && e.section === 'dynamics' && e.right === 'view');
+}
+
 /** Ключ API (viaAdminKey) раздел не открывает. */
 function canViewVisitDynamics(sessionUser, viaAdminKey, keys = VISIT_DYNAMICS_PERSON_KEYS) {
   return !viaAdminKey && Boolean(visitDynamicsViewerKey(sessionUser, keys));
@@ -192,16 +203,18 @@ const SECTION_ACCESS_VIEWER_KEYS = ['khoroshilov', 'novozhilov'];
  * link: раздел с собственной настройкой доступа; экран показывает только ссылку.
  */
 const SECTION_ACCESS_SECTIONS = Object.freeze([
-  { id: 'onsite', title: 'Чек-лист очного урока', rights: [{ id: 'fill', title: 'заполнять' }], modes: true, now: 'всем', path: '/cabinet/feedback/form' },
-  { id: 'online', title: 'Чек-лист онлайн-урока', rights: [{ id: 'fill', title: 'заполнять' }], modes: true, now: 'всем', path: '/cabinet/feedback/form?format=online' },
+  // Чек-листы: режим «всем» или «только выбранным» (fill). Самоанализ входит в очный чек-лист.
+  { id: 'onsite', title: 'Чек-лист очного урока', configurable: true, rights: [{ id: 'fill', title: 'заполнять' }], modes: true, now: 'всем', path: '/cabinet/feedback/form' },
+  { id: 'online', title: 'Чек-лист онлайн-урока', configurable: true, rights: [{ id: 'fill', title: 'заполнять' }], modes: true, now: 'всем', path: '/cabinet/feedback/form?format=online' },
   {
-    id: 'tutor', title: 'Чек-лист тьютора', modes: true, path: '/cabinet/feedback/form?form=tutor',
+    id: 'tutor', title: 'Чек-лист тьютора', configurable: true, modes: true, path: '/cabinet/feedback/form?form=tutor',
     rights: [{ id: 'fill', title: 'заполнять' }, { id: 'view_sheets', title: 'видеть листы тьюторов' }],
     now: 'форма всем, листы видит группа аналитики',
   },
   {
-    id: 'phenomenon', title: 'Феноменальные уроки', modes: true, path: '/cabinet/feedback/form?form=phenomenon',
-    rights: [{ id: 'checklist', title: 'чек-лист' }, { id: 'scenarios', title: 'сценарные планы' }, { id: 'analytics', title: 'аналитика и отчёты' }],
+    // «Сценарные планы» и «аналитика и отчёты» подключает ТЗ 2; сейчас запись экрана действует на чек-лист.
+    id: 'phenomenon', title: 'Феноменальные уроки', configurable: true, modes: true, path: '/cabinet/feedback/form?form=phenomenon',
+    rights: [{ id: 'checklist', title: 'чек-лист' }],
     now: 'форма всем, аналитика троим',
   },
   {
@@ -210,11 +223,16 @@ const SECTION_ACCESS_SECTIONS = Object.freeze([
     now: 'трое и назначенные руководители',
   },
   {
-    id: 'analytics', title: 'Аналитика посещений', rights: [{ id: 'view', title: 'просмотр (все кафедры)' }], allDepartmentsWarning: true,
+    // Запись экрана: только просмотр (проекты, ответы, подразделения). Действия за canViewSharedVisitChecklistAnalytics
+    // (карточки учителей, ИИ, пересборка, шаблоны PDF, листы тьюторов) остаются за списком в коде и правами кабинета.
+    id: 'analytics', title: 'Аналитика посещений', configurable: true, rights: [{ id: 'view', title: 'просмотр и Excel (все кафедры)' }], allDepartmentsWarning: true,
     now: 'список в коде и права кабинета', path: '/analytics/lesson-visit/dashboard',
   },
-  { id: 'dynamics', title: 'Динамика', rights: [{ id: 'view', title: 'просмотр' }], now: 'трое' },
-  { id: 'director', title: 'Сводка для директора', rights: [{ id: 'view', title: 'просмотр' }], allDepartmentsWarning: true, now: 'список в коде' },
+  // Запись экрана открывает только просмотр «Динамики»; PDF, «Сводку по педагогу», отчёты кафедр, отправку,
+  // формат и правку чек-листов по-прежнему решают ключи в коде (canViewVisitDynamics и свои списки).
+  { id: 'dynamics', title: 'Динамика', configurable: true, rights: [{ id: 'view', title: 'просмотр' }], now: 'трое', path: '/analytics/lesson-visit/dashboard?reportView=dynamics' },
+  // Запись экрана: только просмотр сводки; список новых учителей меняют по-прежнему те, кто в DIRECTOR_SUMMARY_ACCESS.
+  { id: 'director', title: 'Сводка для директора', configurable: true, rights: [{ id: 'view', title: 'просмотр' }], allDepartmentsWarning: true, now: 'список в коде', path: '/cabinet/visit-checklist' },
   { id: 'schedule', title: 'График посещения', link: '/cabinet/feedback/schedule', now: 'редакторов назначают владельцы графика' },
   { id: 'monitoring', title: 'Мониторинг по английскому', link: '/cabinet/monitoring/roles', now: 'экран «Роли»' },
 ]);
@@ -262,7 +280,13 @@ function normalizeSectionAccess(raw) {
     }));
   const log = (Array.isArray(src.log) ? src.log : [])
     .filter((l) => l && isoTime(l.at) && typeof l.action === 'string')
-    .map((l) => ({ at: l.at, by: l.by == null ? null : Number(l.by), action: l.action, entryId: typeof l.entryId === 'string' ? l.entryId : null }));
+    .map((l) => ({
+      at: l.at,
+      by: l.by == null ? null : Number(l.by),
+      action: l.action,
+      entryId: typeof l.entryId === 'string' ? l.entryId : null,
+      ...(SECTION_ACCESS_BY_ID.has(l.section) ? { section: l.section } : {}),
+    }));
   const seen = {};
   if (src.seen && typeof src.seen === 'object') {
     for (const [uid, bySection] of Object.entries(src.seen)) {
@@ -366,6 +390,7 @@ module.exports = {
   VISIT_DYNAMICS_PERSON_KEYS,
   visitDynamicsViewerKey,
   canViewVisitDynamics,
+  canViewDynamicsSection,
   DIRECTOR_SUMMARY_ACCESS,
   canUseDirectorSummary,
   VISIT_CHECKLIST_ANALYTICS_PEOPLE,

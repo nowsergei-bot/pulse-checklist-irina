@@ -1050,9 +1050,161 @@ test('доступ к разделам: запись экрана не откр�
     assert.equal(canDownloadTeacherSummary(staffD, false), false);
     assert.equal(canViewVisitDynamics(staffD, false), false);
     assert.equal(canViewSharedVisitChecklistAnalytics(staffD), false);
-    for (const section of ['dynamics', 'analytics', 'director', 'onsite', 'monitoring']) {
+    for (const section of ['onsite', 'monitoring', 'schedule']) {
       await assert.rejects(grantTo(w, staffD, { section, right: 'view' }), (e) => e.httpStatus === 400);
     }
+  });
+});
+
+test('доступ к разделам: «Динамика» с экрана только просмотр: не открывает PDF, «Сводку по педагогу», отчёты кафедр, отправку, формат и правку', async () => {
+  await withWorld({ extraUsers: [staffD] }, async (w) => {
+    assert.deepEqual((await delivery.mySections(w.pool, staffD, false)).sections.dynamics, { allowed: false, byCode: false });
+    await assert.rejects(grantTo(w, staffD, { section: 'dynamics', right: 'send' }), (e) => e.httpStatus === 400);
+    // Без «Аналитики посещений» запись не создаётся: нужно подтвердить открытие обоих разделов (решение Иры 24.12.2026).
+    await assert.rejects(grantTo(w, staffD, { section: 'dynamics', right: 'view' }), (e) => e.httpStatus === 409 && e.details.needs_analytics === true);
+    assert.equal((w.project.state_json.sectionAccess || { entries: [] }).entries.length, 0);
+    const { entry: dynEntry, analyticsEntry } = await grantTo(w, staffD, { section: 'dynamics', right: 'view', with_analytics: true });
+    assert.equal(analyticsEntry.section, 'analytics');
+    assert.equal(analyticsEntry.right, 'view');
+    assert.deepEqual((await delivery.mySections(w.pool, staffD, false)).sections.dynamics, { allowed: true, byCode: false });
+    assert.deepEqual(delivery.dynamicsAccessFor(w.project, staffD, true), { allowed: false, byCode: false });
+    const access = require('./visit-checklist-analytics-access');
+    const { canEditResponses } = require('./lesson-visit-checklist').responseEdit;
+    assert.equal(access.canViewVisitDynamics(staffD, false), false);
+    assert.equal(access.canDownloadTeacherSummary(staffD, false), false);
+    assert.deepEqual(access.visitReportPdfAccess(staffD, false, []), { allowed: false, departments: [] });
+    assert.equal(canEditResponses(staffD), false);
+    await assert.rejects(delivery.readLessonReportsSection(w.pool, staffD, false, deps()), (e) => e.httpStatus === 403);
+    await assert.rejects(send(w, staffD), (e) => e.httpStatus === 403);
+    await assert.rejects(delivery.setLessonReportFormat(w.pool, staffD, false, { format: 'with_scores' }), (e) => e.httpStatus === 403);
+    const check = await delivery.readSectionAccessScreen(w.pool, manager(), false, { check: String(staffD.id) });
+    assert.equal(check.sees.find((x) => x.section === 'dynamics').detail, 'просмотр');
+    // Убрали аналитику: «Динамика» тоже закрывается, проверка называет причину.
+    await delivery.changeSectionAccess(w.pool, manager(), false, { action: 'revoke', entry_id: analyticsEntry.id });
+    assert.equal(delivery.dynamicsAccessFor(w.project, staffD, false).allowed, false);
+    const after = await delivery.readSectionAccessScreen(w.pool, manager(), false, { check: String(staffD.id) });
+    assert.equal(after.notSees.find((x) => x.section === 'dynamics').reason, 'нет доступа к аналитике посещений');
+    // Аналитика уже есть: «Динамика» выдаётся одной записью, без вопроса.
+    await grantTo(w, staffD, { section: 'analytics', right: 'view' });
+    assert.equal(delivery.dynamicsAccessFor(w.project, staffD, false).allowed, true);
+    await delivery.changeSectionAccess(w.pool, manager(), false, { action: 'revoke', entry_id: dynEntry.id });
+    assert.equal(delivery.dynamicsAccessFor(w.project, staffD, false).allowed, false);
+    const { analyticsEntry: none } = await grantTo(w, staffD, { section: 'dynamics', right: 'view' });
+    assert.equal(none, undefined);
+    // Трое из кода видят «Динамику» без записи и вместе с остальным.
+    assert.deepEqual(delivery.dynamicsAccessFor(w.project, person('khoroshilov'), false), { allowed: true, byCode: true });
+  });
+});
+
+test('доступ к разделам: «Аналитика посещений» и «Сводка для директора» с экрана только просмотр, действия закрыты', async () => {
+  await withWorld({ extraUsers: [staffD, staffD2] }, async (w) => {
+    const access = require('./visit-checklist-analytics-access');
+    const lib = require('./lesson-visit-checklist');
+    assert.equal(await delivery.sectionViewGranted(w.pool, staffD, false, 'analytics'), false);
+    const { entry } = await grantTo(w, staffD, { section: 'analytics', right: 'view' });
+    await grantTo(w, staffD2, { section: 'director', right: 'view' });
+    assert.equal(await delivery.sectionViewGranted(w.pool, staffD, false, 'analytics'), true);
+    assert.equal(await delivery.sectionViewGranted(w.pool, staffD, true, 'analytics'), false); // ключ API
+    assert.equal(await delivery.sectionViewGranted(w.pool, staffD, false, 'director'), false);
+    assert.equal(await delivery.sectionViewGranted(w.pool, staffD2, false, 'director'), true);
+    // Действия за проверкой аналитики и экрана директора остаются закрыты.
+    for (const u of [staffD, staffD2]) {
+      assert.equal(access.canViewSharedVisitChecklistAnalytics(u), false); // карточки, ИИ, пересборка, шаблоны PDF
+      assert.equal(lib.tutor.canViewTutorResults(u), false); // листы тьюторов
+      assert.equal(access.canUseDirectorSummary(u), false); // сохранение списка новых учителей
+      assert.equal(access.canViewVisitDynamics(u, false), false);
+      assert.deepEqual(access.visitReportPdfAccess(u, false, []), { allowed: false, departments: [] });
+      assert.equal(lib.responseEdit.canEditResponses(u), false);
+    }
+    const mine = await delivery.mySections(w.pool, staffD, false);
+    assert.deepEqual([mine.sections.analytics, mine.sections.director], [{ allowed: true }, { allowed: false }]);
+    await delivery.changeSectionAccess(w.pool, manager(), false, { action: 'revoke', entry_id: entry.id });
+    assert.equal(await delivery.sectionViewGranted(w.pool, staffD, false, 'analytics'), false);
+  });
+});
+
+test('доступ к разделам: читающему по записи экрана ссылки директора не отдаются (список, проект, draft); «Сводка для директора» с экрана', async () => {
+  await withWorld({ extraUsers: [staffD] }, async (w) => {
+    const projects = require('../lesson-visit-projects');
+    const draft = { directory: { departments: [], teachers: [] }, lessonAnalyticsDirectorToken: 'la-secret', newTeacherIds: [] };
+    const pool = {
+      async query(sql, params) {
+        const q = sql.replace(/\s+/g, ' ');
+        if (q.includes('SELECT id, user_id FROM lesson_visit_projects')) return { rows: [{ id: 7, user_id: null }] };
+        if (q.includes('SELECT id, title, state_json, created_at')) return { rows: [{ id: 7, title: 'T', state_json: { draft }, form_token: 'f', director_share_token: 'dir-secret' }] };
+        if (q.includes('COUNT(*)::int AS c')) return { rows: [{ c: 0 }] };
+        if (q.includes('SELECT p.id')) return { rows: [{ id: 7, ...(q.includes('p.user_id') ? { user_id: null } : {}), title: 'T', form_token: 'f', director_share_token: 'dir-secret', la_director_token: 'la-secret', response_count: 0 }] };
+        return w.pool.query(sql, params);
+      },
+    };
+    const leak = (body) => /dir-secret|la-secret/.test(JSON.stringify(body));
+    const list = async (u) => JSON.parse((await projects.handleListLessonVisitProjects(pool, null, false, u)).body);
+    const get = async (u) => {
+      const r = await projects.handleGetLessonVisitProject(pool, null, false, u, 7);
+      assert.equal(r.statusCode, 200);
+      return JSON.parse(r.body);
+    };
+    const analyticsRight = require('./visit-checklist-analytics-access').SECTION_ACCESS_SECTIONS.find((x) => x.id === 'analytics').rights[0].title;
+    assert.equal(analyticsRight, 'просмотр и Excel (все кафедры)');
+    // По записи «Аналитика посещений»: проект читается, ссылок директора нет нигде.
+    await grantTo(w, staffD, { section: 'analytics', right: 'view' });
+    assert.equal((await list(staffD)).projects.length, 1);
+    assert.equal(leak(await list(staffD)), false);
+    const forScreen = await get(staffD);
+    assert.equal(leak(forScreen), false);
+    assert.equal('lessonAnalyticsDirectorToken' in forScreen.draft, false);
+    assert.equal(forScreen.directorSummary, false);
+    // Список в коде видит ссылки, как раньше.
+    const listed = person('khoroshilov');
+    assert.equal(leak(await list(listed)), true);
+    assert.equal(leak(await get(listed)), true);
+    // «Сводка для директора» по записи экрана: страница по номеру проекта из «моих разделов», только просмотр.
+    const staffE = { ...staffD, id: 506, email: 'staff-e@example.test' };
+    w.project.state_json.sectionAccess.entries.push({ id: 'dir-e', section: 'director', right: 'view', userId: 506, departments: [], from: '2026-09-01T00:00:00Z', until: null });
+    const mine = await delivery.mySections(w.pool, staffE, false);
+    assert.equal(mine.sections.director.allowed, true);
+    assert.equal(mine.project_id, w.project.id);
+    const forDirector = await get(staffE);
+    assert.equal(forDirector.directorSummary, true);
+    assert.equal(leak(forDirector), false);
+    const save = await projects.handlePutLessonVisitProject(pool, null, false, staffE, 7, { body: JSON.stringify({ patch: { newTeacherIds: [] } }) });
+    assert.equal(save.statusCode, 403, 'список новых учителей сохраняет только список в коде');
+  });
+});
+
+test('доступ к разделам: «Аналитика посещений» с экрана: сервер закрывает каждое действие за проверкой аналитики', async () => {
+  await withWorld({ extraUsers: [staffD] }, async (w) => {
+    await grantTo(w, staffD, { section: 'analytics', right: 'view' });
+    assert.equal(await delivery.sectionViewGranted(w.pool, staffD, false, 'analytics'), true);
+    const dash = require('../visit-checklist-dashboard');
+    const pdf = require('../visit-checklist-pdf-templates');
+    const touched = [];
+    const pool = { async query(sql) { touched.push(sql); throw new Error('no DB access expected'); } };
+    const ev = (body = {}) => ({ body: JSON.stringify(body), queryStringParameters: {}, headers: {} });
+    const calls = {
+      'сводный дашборд (архив)': () => dash.handleGetVisitChecklistDashboard(pool, null, false, staffD, ev()),
+      'карточка учителя': () => dash.handleGetVisitChecklistDashboardTeacher(pool, null, false, staffD, ev(), 'teacher-x'),
+      'публикация и выводы карточки': () => dash.handlePatchVisitChecklistDashboardTeacher(pool, null, false, staffD, ev({ publish: true }), 'teacher-x'),
+      'ИИ по учителю': () => dash.handlePostVisitChecklistDashboardTeacherAi(pool, null, false, staffD, ev(), 'teacher-x'),
+      'ИИ по школе': () => dash.handlePostVisitChecklistDashboardSchoolAi(pool, null, false, staffD, ev()),
+      'подготовка сводки': () => dash.handlePostVisitChecklistDashboardPrepare(pool, null, false, staffD, ev()),
+      'пересборка сводки': () => dash.handlePostVisitChecklistDashboardRebuild(pool, null, false, staffD, ev()),
+      'шаблоны PDF: список': () => pdf.handleListTemplates(pool, null, false, staffD),
+      'шаблоны PDF: открыть': () => pdf.handleGetTemplate(pool, null, false, staffD, '1'),
+      'шаблоны PDF: создать': () => pdf.handlePostTemplate(pool, null, false, staffD, ev({ name: 'x' })),
+      'шаблоны PDF: изменить': () => pdf.handlePutTemplate(pool, null, false, staffD, ev({ name: 'x' }), '1'),
+      'шаблоны PDF: удалить': () => pdf.handleDeleteTemplate(pool, null, false, staffD, ev(), '1'),
+      'шаблоны PDF: по умолчанию': () => pdf.handlePutDefault(pool, null, false, staffD, ev({ id: 1 })),
+    };
+    for (const [name, call] of Object.entries(calls)) {
+      const r = await call();
+      assert.equal(r.statusCode, 403, name);
+    }
+    assert.deepEqual(touched, [], 'отказ до обращения к базе');
+    const lib = require('./lesson-visit-checklist');
+    assert.equal(lib.tutor.canViewTutorResults(staffD), false, 'листы тьюторов');
+    assert.equal(lib.phenomenon.canViewPhenomenonAnalytics(staffD), false, 'аналитика феноменальных уроков');
+    assert.equal(lib.responseEdit.canEditResponses(staffD), false, 'правка чек-листов');
   });
 });
 
@@ -1075,6 +1227,18 @@ test('доступ к разделам: «Последний раз открыв
     assert.ok(screen.entries[0].lastOpened);
     assert.equal(screen.sections.find((s) => s.id === 'department_reports').people, 1);
     assert.equal(w.writes.filter((k) => k === 'sectionAccess').length, 2); // запись + одна отметка, повтор в течение часа не пишет
+  });
+});
+
+test('доступ к разделам: переключение режима чек-листа только у управляющего и в журнале', async () => {
+  await withWorld({}, async (w) => {
+    await assert.rejects(delivery.changeSectionAccess(w.pool, person('khoroshilov'), false, { action: 'set_mode', section: 'onsite', mode: 'selected' }), (e) => e.httpStatus === 403);
+    await assert.rejects(delivery.changeSectionAccess(w.pool, manager(), false, { action: 'set_mode', section: 'department_reports', mode: 'selected' }), (e) => e.httpStatus === 400);
+    await delivery.changeSectionAccess(w.pool, manager(), false, { action: 'set_mode', section: 'onsite', mode: 'selected' });
+    const screen = await delivery.readSectionAccessScreen(w.pool, manager(), false, {});
+    assert.equal(screen.sections.find((s) => s.id === 'onsite').mode, 'selected');
+    assert.equal(screen.sections.find((s) => s.id === 'online').mode, 'all');
+    assert.deepEqual([screen.log[0].action, screen.log[0].section], ['mode_selected', 'onsite']);
   });
 });
 
@@ -1632,6 +1796,132 @@ test('tutor form: GET creates one shared project, POST stores only there, result
   const analyst = VISIT_CHECKLIST_ANALYTICS_PEOPLE[0];
   assert.equal((await list(personByKey(analyst.key))).statusCode, 200);
   assert.equal((await list({ id: 777, email: 'teacher@example.org', permissions: [] })).statusCode, 404);
+});
+
+test('доступ к разделам: «только выбранным» закрывает форму постороннему и по публичной ссылке, выбранный отправляет; листы тьюторов по записи', async () => {
+  const handlers = require('../lesson-visit-projects');
+  const outsider = { id: 801, email: 'outsider@example.test', display_name: 'Посторонний', permissions: [] };
+  const chosen = { id: 802, email: 'chosen@example.test', display_name: 'Выбранный', permissions: [] };
+  const entry = (section, right, userId) => ({ id: `${section}-${right}-${userId}`, section, right, userId, departments: [], from: '2026-09-01T00:00:00Z', until: null });
+  const shared = { id: 7, state_json: { sectionAccess: { modes: { tutor: 'selected', onsite: 'selected' }, entries: [entry('tutor', 'fill', 802), entry('onsite', 'fill', 802), entry('tutor', 'view_sheets', 802)] } } };
+  const snapshotLib = require('./visit-checklist-cloud-snapshot');
+  const beforeProject = snapshotLib.resolveDefaultSharedProject;
+  const beforeActor = phenomenonLib.resolvePhenomenonActor;
+  let actor = null;
+  snapshotLib.resolveDefaultSharedProject = async () => shared;
+  phenomenonLib.resolvePhenomenonActor = async () => actor;
+  try {
+    const pool = fakePool();
+    await handlers.handleGetPublicLessonVisitForm(pool, tutorLib.TUTOR_FORM_TOKEN);
+    const tp = pool.projects.find((p) => p.form_token === tutorLib.TUTOR_FORM_TOKEN);
+    const post = () => handlers.handlePostPublicLessonVisitResponse(pool, tutorLib.TUTOR_FORM_TOKEN, { body: JSON.stringify({ general: TUTOR_GENERAL, answers: TUTOR_ANSWERS }) });
+    // Публичная ссылка без входа: просим войти; посторонний из кабинета: форма закрыта.
+    actor = null;
+    const anon = await post();
+    assert.equal(anon.statusCode, 403);
+    assert.equal(JSON.parse(anon.body).message, 'Войдите в Пульс, чтобы заполнить чек-лист');
+    actor = outsider;
+    const closed = await post();
+    assert.equal(closed.statusCode, 403);
+    assert.equal(JSON.parse(closed.body).message, 'Форма пока недоступна. Доступ назначает И.С. Костюкович');
+    assert.equal(pool.responses.length, 0);
+    actor = chosen;
+    assert.equal((await post()).statusCode, 201);
+    actor = personByKey(VISIT_CHECKLIST_ANALYTICS_PEOPLE[0].key); // список в коде видит всегда
+    assert.equal((await post()).statusCode, 201);
+    // Очный чек-лист закрыт, онлайн («всем») открыт: решение по формату урока, до записи в базу.
+    actor = outsider;
+    const delivery = require('./visit-report-delivery');
+    assert.equal(delivery.formIdForGeneral({ visit_format: 'онлайн (подключение к трансляции)' }), 'online');
+    assert.equal(delivery.formIdForGeneral({ visit_format: 'Самоанализ' }), 'onsite');
+    assert.deepEqual(await delivery.formAccessFor(pool, outsider, 'online'), { mode: 'all', allowed: true });
+    assert.deepEqual(await delivery.formAccessFor(pool, outsider, 'onsite'), { mode: 'selected', allowed: false });
+    assert.deepEqual(await delivery.formAccessFor(pool, chosen, 'onsite'), { mode: 'selected', allowed: true });
+    // Листы тьюторов: запись «видеть листы тьюторов» открывает только проект тьютора.
+    withListQueries(pool);
+    const list = (u, id = tp.id) => handlers.handleListLessonVisitResponses(pool, null, false, u, id);
+    assert.equal((await list(chosen)).statusCode, 200);
+    assert.equal((await list(outsider)).statusCode, 404);
+    // Без записи о режиме (sectionAccess нет) всё как сегодня.
+    shared.state_json = {};
+    actor = null;
+    assert.equal((await post()).statusCode, 201);
+  } finally {
+    snapshotLib.resolveDefaultSharedProject = beforeProject;
+    phenomenonLib.resolvePhenomenonActor = beforeActor;
+  }
+});
+
+test('«только выбранным» с настоящей сессией: запрос как со страницы формы (Bearer), очный, онлайн и тьютор', async () => {
+  const handlers = require('../lesson-visit-projects');
+  const { tokenHash } = require('./passwords');
+  const fs = require('fs');
+  const path = require('path');
+  // Страница отправляет очный, онлайн- и тьюторский чек-лист одной функцией, и та идёт с сессией.
+  const api = fs.readFileSync(path.join(__dirname, '../../../frontend/src/api/visitChecklist.ts'), 'utf8');
+  assert.match(api, /publicResponseRequest\(body, withSession, \{ bearer: resolveStaffBearer\(\), csrf: getStaffCsrf\(\) \}\)/);
+  const page = fs.readFileSync(path.join(__dirname, '../../../frontend/src/pages/LessonVisitChecklistPublicPage.tsx'), 'utf8');
+  assert.match(page, /\{ withSession: sendWithSession \}/);
+  assert.equal((page.match(/postPublicLessonVisitResponse\(/g) || []).length, 1);
+  const users = {
+    'tok-chosen': { id: 802, email: 'chosen@example.test', role: 'methodist', display_name: 'Выбранный', rbac_role_id: 5, account_status: 'active' },
+    'tok-outsider': { id: 801, email: 'outsider@example.test', role: 'methodist', display_name: 'Посторонний', rbac_role_id: 5, account_status: 'active' },
+  };
+  const byHash = new Map(Object.entries(users).map(([t, u]) => [tokenHash(t), u]));
+  const entry = (section, userId) => ({ id: `${section}-${userId}`, section, right: 'fill', userId, departments: [], from: '2026-09-01T00:00:00Z', until: null });
+  const shared = { id: 7, state_json: { sectionAccess: {
+    modes: { tutor: 'selected', onsite: 'selected', online: 'selected' },
+    entries: [entry('tutor', 802), entry('onsite', 802), entry('online', 802)],
+  } } };
+  const snapshotLib = require('./visit-checklist-cloud-snapshot');
+  const beforeProject = snapshotLib.resolveDefaultSharedProject;
+  snapshotLib.resolveDefaultSharedProject = async () => shared;
+  try {
+    const pool = fakePool();
+    const inner = pool.query.bind(pool);
+    pool.query = async (sql, params) => {
+      if (/FROM user_sessions/.test(sql)) return { rows: [byHash.get(params[0])].filter(Boolean) };
+      // Остальные запросы проверки сессии (роль, права, назначения) в этом мире пустые.
+      if (/FROM roles|FROM users|role_permissions|user_permissions|pulse_access_assignments|pulse_visit_report_grants|CREATE TABLE/i.test(sql)) return { rows: [] };
+      return inner(sql, params);
+    };
+    await handlers.handleGetPublicLessonVisitForm(pool, tutorLib.TUTOR_FORM_TOKEN);
+    // Заголовки как у publicResponseRequest(body, true, { bearer }) во frontend.
+    const event = (token, body) => ({
+      headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+      body: JSON.stringify(body),
+    });
+    const tutor = (token) => handlers.handlePostPublicLessonVisitResponse(pool, tutorLib.TUTOR_FORM_TOKEN, event(token, { general: TUTOR_GENERAL, answers: TUTOR_ANSWERS }));
+    assert.equal((await tutor('tok-chosen')).statusCode, 201, 'тьютор: выбранный с сессией');
+    assert.equal((await tutor('tok-outsider')).statusCode, 403, 'тьютор: посторонний');
+    const anon = await tutor(null);
+    assert.deepEqual([anon.statusCode, JSON.parse(anon.body).message], [403, 'Войдите в Пульс, чтобы заполнить чек-лист']);
+    // Очный и онлайн: тот же отказ до записи в базу; решение по формату из анкеты с той же сессией.
+    const delivery = require('./visit-report-delivery');
+    const projects = require('../lesson-visit-projects');
+    for (const format of ['очно', 'онлайн (подключение к трансляции)']) {
+      const formId = delivery.formIdForGeneral({ visit_format: format });
+      const actorFor = async (token) => require('./lesson-visit-checklist').phenomenon.resolvePhenomenonActor(pool, event(token, {}));
+      assert.equal((await delivery.formAccessFor(pool, await actorFor('tok-chosen'), formId)).allowed, true, format);
+      assert.equal((await delivery.formAccessFor(pool, await actorFor('tok-outsider'), formId)).allowed, false, format);
+      assert.equal(await actorFor(null), null, format);
+    }
+    // Обычная отправка очного и онлайн-чек-листа: посторонний и аноним получают отказ до записи в базу.
+    for (const format of ['очно', 'онлайн (подключение к трансляции)']) {
+      const main = (token) => projects.handlePostPublicLessonVisitResponse(pool, 'main-token', event(token, { general: { teacher_id: 'teacher-test', visit_format: format }, answers: {} }));
+      const before = pool.responses.length;
+      const out = await main('tok-outsider');
+      assert.deepEqual([out.statusCode, JSON.parse(out.body).message], [403, 'Форма пока недоступна. Доступ назначает И.С. Костюкович'], format);
+      const anon = await main(null);
+      assert.deepEqual([anon.statusCode, JSON.parse(anon.body).message], [403, 'Войдите в Пульс, чтобы заполнить чек-лист'], format);
+      assert.equal(pool.responses.length, before, format);
+    }
+    // Режим «всем»: без входа отправка работает как раньше.
+    shared.state_json.sectionAccess.modes.tutor = 'all';
+    assert.equal((await tutor(null)).statusCode, 201, 'тьютор: «всем» без входа');
+  } finally {
+    snapshotLib.resolveDefaultSharedProject = beforeProject;
+  }
 });
 
 test('tutor token and form switch match the interface', () => {

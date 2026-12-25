@@ -2677,3 +2677,15 @@ test("не сотрудники 25.12: самоанализ практикант
   assert.deepEqual(report.visits.map((v) => v.id), base.visits.map((v) => v.id));
   assert.ok(!report.visits.some((v) => [51, 52, 54, 55].includes(v.id)));
 });
+
+import { directorPageAccess } from "./reportPresentation.ts";
+
+test("страница директора 25.12: список в коде как раньше, запись экрана открывает просмотр с проектом из «моих разделов»", () => {
+  assert.deepEqual(directorPageAccess({ directorPerson: true, analyticsNav: true, screen: null }), { gate: "director", byScreen: false, projectId: null });
+  assert.deepEqual(directorPageAccess({ directorPerson: false, analyticsNav: false, screen: { allowed: true, projectId: 7 } }), { gate: "director", byScreen: true, projectId: 7 });
+  // Без записи: аналитика или кабинет, как раньше.
+  assert.equal(directorPageAccess({ directorPerson: false, analyticsNav: true, screen: { allowed: false, projectId: 7 } }).gate, "other");
+  assert.equal(directorPageAccess({ directorPerson: false, analyticsNav: false, screen: null }).gate, "deny");
+  // Без номера проекта страницу не открыть: не пускаем, чтобы не показать пустую.
+  assert.equal(directorPageAccess({ directorPerson: false, analyticsNav: false, screen: { allowed: true, projectId: null } }).gate, "deny");
+});

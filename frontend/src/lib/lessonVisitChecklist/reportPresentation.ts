@@ -3473,3 +3473,19 @@ export function nonStaffScoreText(lesson: ReportVisit): string {
   if (!full && !maximum) return "итог не сформирован";
   return `${displayScore(value, maximum)} из ${maximum}${full ? "" : " · предварительно"}`;
 }
+
+/**
+ * Кто открывает страницу директора (/cabinet/visit-checklist), ТЗ 25.12.2026:
+ * список в коде как раньше; запись экрана «Доступ к разделам» на «Сводку для директора» (только просмотр,
+ * номер проекта из «моих разделов», сводный дашборд группы аналитики ему закрыт); иначе аналитика или кабинет.
+ */
+export function directorPageAccess(opts: {
+  directorPerson: boolean;
+  analyticsNav: boolean;
+  screen: { allowed: boolean; projectId: number | null } | null;
+}): { gate: "director" | "other" | "deny"; byScreen: boolean; projectId: number | null } {
+  if (opts.directorPerson) return { gate: "director", byScreen: false, projectId: null };
+  if (opts.screen?.allowed && opts.screen.projectId)
+    return { gate: "director", byScreen: true, projectId: opts.screen.projectId };
+  return { gate: opts.analyticsNav ? "other" : "deny", byScreen: false, projectId: null };
+}

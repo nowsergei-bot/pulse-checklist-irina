@@ -203,13 +203,27 @@ export async function getMyLessonReports(): Promise<{ lessonReports: MyLessonRep
 export type MySections = {
   userId: number | null;
   departmentReports: { allowed: boolean; all: boolean };
+  /** Только просмотр «Динамики» (ключ из кода или запись экрана «Доступ к разделам»). */
+  dynamics: { allowed: boolean; byCode: boolean };
+  /** Просмотр «Аналитики посещений» и «Сводки для директора» по записи экрана. */
+  analytics: boolean;
+  director: boolean;
   sectionAccess: 'manager' | 'viewer' | null;
+  /** Формы чек-листа: режим и можно ли заполнять этому сотруднику. */
+  forms: Record<string, { mode: 'all' | 'selected'; allowed: boolean }>;
+  /** Общий проект чек-листа для просмотра по записи экрана (иначе null). */
+  projectId: number | null;
 };
 export async function getMySections(): Promise<MySections> {
   const res = await apiFetch(`${API_BASE}/api/visit-checklist-dashboard/teachers/__my_sections__`, { headers: adminHeaders() });
   const data = await parseJson<{
     user_id?: number | null;
-    sections?: { department_reports?: { allowed?: boolean; all?: boolean } };
+    project_id?: number | null;
+    sections?: { department_reports?: { allowed?: boolean; all?: boolean }; dynamics?: { allowed?: boolean; byCode?: boolean };
+      analytics?: { allowed?: boolean };
+      director?: { allowed?: boolean };
+      forms?: Record<string, { mode?: string; allowed?: boolean }>;
+    };
     section_access?: 'manager' | 'viewer' | null;
     error?: string;
     message?: string;
@@ -222,6 +236,13 @@ export async function getMySections(): Promise<MySections> {
       allowed: data.sections.department_reports?.allowed === true,
       all: data.sections.department_reports?.all === true,
     },
+    dynamics: { allowed: data.sections.dynamics?.allowed === true, byCode: data.sections.dynamics?.byCode === true },
+    forms: Object.fromEntries(
+      Object.entries(data.sections.forms || {}).map(([id, f]) => [id, { mode: f?.mode === 'selected' ? 'selected' : 'all', allowed: f?.allowed !== false }]),
+    ),
+    analytics: data.sections.analytics?.allowed === true,
+    director: data.sections.director?.allowed === true,
+    projectId: Number.isInteger(Number(data.project_id)) && Number(data.project_id) > 0 ? Number(data.project_id) : null,
     sectionAccess: data.section_access === 'manager' || data.section_access === 'viewer' ? data.section_access : null,
   };
 }
@@ -235,7 +256,12 @@ export function refreshLessonReportsMenu(force = false): Promise<void> {
       if (!force && !mySectionsRecheckDue()) return;
       try {
         const mine = await getMySections();
-        cacheLessonReportsMenu({ allowed: mine.departmentReports.allowed, userId: mine.userId });
+        cacheLessonReportsMenu({
+          allowed: mine.departmentReports.allowed,
+          userId: mine.userId,
+          analytics: mine.analytics,
+          director: mine.director,
+        });
       } catch {
         const me = await getMyLessonReports();
         cacheLessonReportsMenu({ allowed: me.lessonReportsAccess.allowed });
@@ -298,6 +324,39 @@ export type SectionAccessCheck = {
   notSees: { section: string; title: string; reason: string; link?: string }[];
 };
 
+/** Текст на форме, закрытой режимом «только выбранным» (тот же отвечает сервер на отправку). */
+export const FORM_CLOSED_MESSAGE = 'Форма пока недоступна. Доступ назначает И.С. Костюкович';
+/** «Только выбранным», а человек не вошёл в Пульс (тот же текст отвечает сервер). */
+export const FORM_LOGIN_MESSAGE = 'Войдите в Пульс, чтобы заполнить чек-лист';
+
+/**
+ * Можно ли показать форму formId (onsite | online | tutor | phenomenon): режим из ответа формы, решение о себе из «моих разделов».
+ * Режим «всем» или сервер старый (режима в ответе нет): форма видна, как раньше. Без входа при «только выбранным»: закрыта.
+ * Это только показ; отправку всё равно проверяет сервер.
+ */
+export async function formAccessDecision(
+  formToken: string,
+  formId: string,
+): Promise<{ allowed: boolean; needsLogin?: boolean; selected: boolean }> {
+  try {
+    const res = await fetch(`${API_BASE}/api/public/lesson-visit-form/${encodeURIComponent(formToken)}`);
+    const data = await parseJson<{ access_modes?: Record<string, string> }>(res);
+    if (!res.ok || data.access_modes?.[formId] !== 'selected') return { allowed: true, selected: false };
+  } catch {
+    return { allowed: true, selected: false };
+  }
+  try {
+    const mine = await getMySections();
+    return { allowed: mine.forms[formId]?.allowed === true, selected: true };
+  } catch {
+    // «Мои разделы» без сессии не открываются: человек не вошёл в Пульс.
+    return { allowed: false, needsLogin: true, selected: true };
+  }
+}
+
+export const setSectionMode = (section: string, mode: 'all' | 'selected') =>
+  lessonReportsCall<{ ok: boolean; mode: string }>(SECTION_ACCESS_URL, { action: 'set_mode', section, mode });
+
 const SECTION_ACCESS_URL = `${API_BASE}/api/visit-checklist-dashboard/teachers/__section_access__`;
 export const getSectionAccessScreen = () => lessonReportsCall<SectionAccessScreenData>(SECTION_ACCESS_URL);
 export const searchSectionAccessStaff = (q: string) =>
@@ -310,8 +369,11 @@ export const addSectionAccess = (body: {
   userId: number;
   departments: string[] | null;
   until: string | null;
+  /** «Динамика» без «Аналитики посещений»: открыть оба раздела (после подтверждения). */
+  withAnalytics?: boolean;
 }) =>
   lessonReportsCall<{ ok: boolean }>(SECTION_ACCESS_URL, {
+    ...(body.withAnalytics ? { with_analytics: true } : {}),
     action: 'add',
     section: body.section,
     right: body.right,

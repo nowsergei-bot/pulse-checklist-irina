@@ -31,7 +31,8 @@ import {
   visitChecklistAnalyticsNavPath,
 } from '../../lib/visitChecklistAnalyticsAccess';
 import { useIsAuthenticated } from '../../lib/isAuthenticated';
-import { isDirectorSummaryDenied, isDirectorSummaryShown } from '../../lib/lessonVisitChecklist/reportPresentation';
+import { directorPageAccess, isDirectorSummaryDenied, isDirectorSummaryShown } from '../../lib/lessonVisitChecklist/reportPresentation';
+import { getMySections } from '../../api/visitReportDelivery';
 import VisitChecklistReportDashboard from '../../components/VisitChecklistReportDashboard';
 import '../visitChecklistCloud/visitChecklistCloud.css';
 import '../valuesSpace/valuesSpace.css';
@@ -66,10 +67,13 @@ export default function VisitChecklistDirectorDashboardPage() {
   const [reportPdf, setReportPdf] = useState<VisitReportPdfAccess>({ allowed: false, departments: [] });
   const [canOpenAnalytics, setCanOpenAnalytics] = useState(false);
   const [liveReady, setLiveReady] = useState(false);
+  // «Сводка для директора» по записи экрана «Доступ к разделам»: только просмотр, проект из «моих разделов».
+  const [screenProjectId, setScreenProjectId] = useState<number | null>(null);
+  const byScreen = screenProjectId != null;
   const [params] = useSearchParams();
   const summaryScreen = isDirectorSummaryShown(directorSummary, params.get('screen'));
 
-  const projectId = dash?.project?.id;
+  const projectId = dash?.project?.id ?? (byScreen ? screenProjectId : undefined);
   const showScreens = directorSummary && !isDirectorSummaryDenied(directorSummary, params.get('screen'));
   const shownTitle =
     displayVisitChecklistTitle(dash?.project?.title) || VISIT_CHECKLIST_TITLE;
@@ -91,7 +95,7 @@ export default function VisitChecklistDirectorDashboardPage() {
     }
     let cancelled = false;
     void loadJdMe()
-      .then((me) => {
+      .then(async (me) => {
         if (cancelled) return;
         const identity = {
           permissions:user?.permissions, role:user?.role,
@@ -102,6 +106,19 @@ export default function VisitChecklistDirectorDashboardPage() {
         const staffName = me.staff?.full_name || null;
         if (isVisitChecklistDirectorPerson(identity, staffName)) {
           setCanOpenAnalytics(canSeeVisitChecklistAnalyticsNav(identity, staffName));
+          setGate('director');
+          return;
+        }
+        // Не из списка в коде: запись экрана «Доступ к разделам» на «Сводку для директора».
+        const mine = await getMySections().catch(() => null);
+        if (cancelled) return;
+        const access = directorPageAccess({
+          directorPerson: false,
+          analyticsNav: canSeeVisitChecklistAnalyticsNav(identity, staffName),
+          screen: mine ? { allowed: mine.director, projectId: mine.projectId } : null,
+        });
+        if (access.byScreen) {
+          setScreenProjectId(access.projectId);
           setGate('director');
           return;
         }
@@ -131,6 +148,11 @@ export default function VisitChecklistDirectorDashboardPage() {
 
   useEffect(() => {
     if (gate !== 'director') return;
+    // По записи экрана сводный дашборд группы аналитики закрыт: проект уже известен из «моих разделов».
+    if (byScreen) {
+      setLoading(false);
+      return;
+    }
     let cancelled = false;
     setLoading(true);
     setLoadErr(null);
@@ -152,7 +174,7 @@ export default function VisitChecklistDirectorDashboardPage() {
     return () => {
       cancelled = true;
     };
-  }, [gate]);
+  }, [gate, byScreen]);
 
   useEffect(() => {
     if (!projectId) {
@@ -274,7 +296,8 @@ export default function VisitChecklistDirectorDashboardPage() {
             directorScreen={directorSummary}
             newTeacherIds={newTeacherIds}
             onSaveNewTeachers={
-              projectId
+              // Список новых учителей сохраняет только список в коде (сервер это тоже проверяет).
+              projectId && !byScreen
                 ? async (ids) => {
                     const saved = await saveNewTeacherIds(projectId, ids);
                     setNewTeacherIds(saved);

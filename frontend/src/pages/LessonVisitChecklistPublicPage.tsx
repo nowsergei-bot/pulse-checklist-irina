@@ -3,6 +3,7 @@ import { AnimatePresence, motion, MotionConfig } from 'framer-motion';
 import { Component, lazy, Suspense, useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
 import { getPublicLessonVisitForm, postPublicLessonVisitResponse } from '../api/visitChecklist';
+import { formAccessDecision, FORM_CLOSED_MESSAGE, FORM_LOGIN_MESSAGE } from '../api/visitReportDelivery';
 import PlatformFeedbackModal from '../components/PlatformFeedbackModal';
 import PublicCampusSlideshow from '../components/PublicCampusSlideshow';
 import PersonSelectField from '../components/corporate/PersonSelectField';
@@ -45,6 +46,7 @@ import {
   ORDINARY_CHECKLIST_PAUSE_MESSAGE,
   ordinaryChecklistPaused,
   PHENOMENON_FORM_TOKEN,
+  TUTOR_FORM_TOKEN,
   preferredVisitFormatFromQuery,
   checklistForFormatMode,
   isOnlineChecklistFormatQuery,
@@ -255,6 +257,8 @@ function MainLessonVisitChecklistForm({
   const [submitting, setSubmitting] = useState(false);
   const [done, setDone] = useState(false);
   const [allowMultipleResponses, setAllowMultipleResponses] = useState(true);
+  // Режим формы при открытии: «только выбранным» отправляет с сессией, «всем» как раньше (ТЗ 25.12.2026).
+  const [sendWithSession, setSendWithSession] = useState(false);
   const [missingFields, setMissingFields] = useState<PublicFormMissingField[]>([]);
   const [platformFeedbackOpen, setPlatformFeedbackOpen] = useState(false);
 
@@ -271,6 +275,11 @@ function MainLessonVisitChecklistForm({
       try {
         const data = await getPublicLessonVisitForm(token);
         if (cancelled) return;
+        // «Только выбранным» с экрана «Доступ к разделам»: постороннему вместо формы сообщение (отправку проверяет сервер).
+        const access = await formAccessDecision(token, token === TUTOR_FORM_TOKEN ? 'tutor' : onlineMode ? 'online' : 'onsite');
+        if (cancelled) return;
+        if (!access.allowed) throw new Error(access.needsLogin ? FORM_LOGIN_MESSAGE : FORM_CLOSED_MESSAGE);
+        setSendWithSession(access.selected);
         const allowMultiple = data.allow_multiple_responses !== false;
         setAllowMultipleResponses(allowMultiple);
         if (allowMultiple) {
@@ -370,7 +379,7 @@ function MainLessonVisitChecklistForm({
       await postPublicLessonVisitResponse(token, {
         general: pulseContext ? { ...payloadGeneral, pulse_context: pulseContext } : payloadGeneral,
         answers: payloadAnswers,
-      });
+      }, { withSession: sendWithSession });
       if (!allowMultipleResponses) {
         markDone(token);
       } else {

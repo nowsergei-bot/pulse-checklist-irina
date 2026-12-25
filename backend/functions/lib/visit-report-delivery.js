@@ -471,6 +471,82 @@ async function lessonReportAccessFor(db, project, user, viaAdminKey, now = new D
   return { access: lessonReportsAccess(user, viaAdminKey, grants, entries), grants };
 }
 
+/** Есть ли у сотрудника просмотр «Аналитики посещений»: группа аналитики (код и права кабинета) или запись экрана. */
+function analyticsViewFromState(state, user, now = new Date()) {
+  const { canViewSharedVisitChecklistAnalytics, activeSectionEntries } = require('./visit-checklist-analytics-access');
+  if (!user) return false;
+  if (canViewSharedVisitChecklistAnalytics(user)) return true;
+  return user.id != null && activeSectionEntries(state, user.id, 'analytics', now).some((e) => e.right === 'view');
+}
+
+/**
+ * «Динамика» с экрана: только просмотр (решение Иры 24.12.2026). Вкладка внутри аналитики посещений, поэтому
+ * запись «Динамики» действует, только пока у сотрудника есть доступ к аналитике; убрали аналитику, закрылась и «Динамика».
+ * byCode = ключ из кода (ему открыто и остальное, что за ним). noAnalytics: запись есть, а аналитики нет.
+ */
+function dynamicsAccessFor(project, user, viaAdminKey, now = new Date()) {
+  const { canViewDynamicsSection, activeSectionEntries, visitDynamicsViewerKey } = require('./visit-checklist-analytics-access');
+  const state = projectSectionAccess(project);
+  const byCode = !viaAdminKey && Boolean(visitDynamicsViewerKey(user));
+  const entries = user && user.id != null ? activeSectionEntries(state, user.id, 'dynamics', now) : [];
+  const byEntry = canViewDynamicsSection(user, viaAdminKey, entries);
+  const analytics = !viaAdminKey && analyticsViewFromState(state, user, now);
+  return { allowed: byCode || (byEntry && analytics), byCode, ...(byEntry && !analytics && !byCode ? { noAnalytics: true } : {}) };
+}
+
+/**
+ * Просмотр с экрана «Доступ к разделам» (analytics, director): есть ли действующая запись «просмотр».
+ * Только чтение; ключ API и сотрудник без сессии не проходят. Ошибка хранения = записи нет (как раньше).
+ */
+async function sectionViewGranted(pool, user, viaAdminKey, sectionId, now = new Date(), right = 'view') {
+  if (viaAdminKey || !user || user.id == null) return false;
+  const { activeSectionEntries } = require('./visit-checklist-analytics-access');
+  const { resolveDefaultSharedProject } = require('./visit-checklist-cloud-snapshot');
+  try {
+    const project = await resolveDefaultSharedProject(pool);
+    if (!project) return false;
+    return activeSectionEntries(projectSectionAccess(project), user.id, sectionId, now).some((e) => e.right === right);
+  } catch {
+    return false;
+  }
+}
+
+/** Право, которое нужно для заполнения формы в режиме «только выбранным». */
+const FORM_FILL_RIGHT = { onsite: 'fill', online: 'fill', tutor: 'fill', phenomenon: 'checklist' };
+const FORM_CLOSED_MESSAGE = 'Форма пока недоступна. Доступ назначает И.С. Костюкович';
+/** «Только выбранным», а человек не вошёл в Пульс (ТЗ 25.12.2026). */
+const FORM_LOGIN_MESSAGE = 'Войдите в Пульс, чтобы заполнить чек-лист';
+
+/** Онлайн-урок: «онлайн …» (и прежнее «онлайн») или «просмотр записи»; иначе очный чек-лист (в том числе самоанализ). */
+function formIdForGeneral(general) {
+  const f = collapse(general && general.visit_format).toLocaleLowerCase('ru').replace(/ё/g, 'е');
+  return f.startsWith('онлайн') || f === 'online' || f.startsWith('просмотр записи') ? 'online' : 'onsite';
+}
+
+/**
+ * Можно ли заполнить форму formId (onsite | online | tutor | phenomenon).
+ * Режим «всем» (по умолчанию, и если хранение не читается): можно всем, как раньше.
+ * «Только выбранным»: группа аналитики (списки в коде и права кабинета) или запись экрана с нужным правом.
+ * Без сессии (публичная ссылка без входа) в режиме «только выбранным» нельзя.
+ */
+async function formAccessFor(pool, user, formId, now = new Date()) {
+  const { canViewSharedVisitChecklistAnalytics, activeSectionEntries } = require('./visit-checklist-analytics-access');
+  const { resolveDefaultSharedProject } = require('./visit-checklist-cloud-snapshot');
+  let state;
+  try {
+    const project = await resolveDefaultSharedProject(pool);
+    state = projectSectionAccess(project);
+  } catch {
+    return { mode: 'all', allowed: true };
+  }
+  const mode = state.modes[formId] === 'selected' ? 'selected' : 'all';
+  if (mode === 'all') return { mode, allowed: true };
+  if (!user) return { mode, allowed: false };
+  if (canViewSharedVisitChecklistAnalytics(user)) return { mode, allowed: true };
+  const right = FORM_FILL_RIGHT[formId];
+  return { mode, allowed: user.id != null && activeSectionEntries(state, user.id, formId, now).some((e) => e.right === right) };
+}
+
 async function lessonReportContext(pool, actor, viaAdminKey) {
   const { resolveDefaultSharedProject } = require('./visit-checklist-cloud-snapshot');
   const project = await resolveDefaultSharedProject(pool);
@@ -1039,9 +1115,21 @@ async function searchSectionAccessStaff(db, rawQuery) {
   return people.map((p) => ({ ...p, twoAccounts: (count.get(personKey(p.name)) || 0) > 1 }));
 }
 
+const DYNAMICS_NEEDS_ANALYTICS_MESSAGE = 'Вкладка «Динамика» находится внутри аналитики посещений, у сотрудника нет к ней доступа';
+
+/** Почему запись экрана не действует: нет назначения / срок закончился / срок ещё не начался (activeReason: запись есть, но не подошла). */
+function entryReason(state, sectionId, userId, activeReason = 'нет назначения') {
+  const { sectionEntryState } = require('./visit-checklist-analytics-access');
+  const states = state.entries.filter((e) => e.section === sectionId && e.userId === userId).map((e) => sectionEntryState(e));
+  if (states.includes('active')) return activeReason;
+  if (states.includes('expired')) return 'срок закончился';
+  if (states.includes('pending')) return 'срок ещё не начался';
+  return 'нет назначения';
+}
+
 /** «Проверка сотрудника»: решение по «Отчётам по урокам кафедры» из той же функции, что открывает раздел. */
 async function checkSectionAccessStaff(db, project, rawUserId) {
-  const { SECTION_ACCESS_SECTIONS, sectionEntryState } = require('./visit-checklist-analytics-access');
+  const { SECTION_ACCESS_SECTIONS } = require('./visit-checklist-analytics-access');
   const userId = Number(rawUserId);
   if (!Number.isInteger(userId) || userId <= 0) throw problem(400, 'Не выбран сотрудник');
   const user = (await usersByIds(db, [userId])).get(userId);
@@ -1058,21 +1146,56 @@ async function checkSectionAccessStaff(db, project, rawUserId) {
         sees.push({ section: section.id, title: section.title, detail: access.viewerKey ? 'всегда, список в коде' : where });
         continue;
       }
-      const own = state.entries.filter((e) => e.section === section.id && e.userId === userId);
-      const states = own.map((e) => sectionEntryState(e));
-      let reason = 'нет назначения';
-      if (states.includes('active')) reason = 'кафедра не найдена';
-      else if (states.includes('expired')) reason = 'срок закончился';
-      else if (states.includes('pending')) reason = 'срок ещё не начался';
-      notSees.push({ section: section.id, title: section.title, reason });
+      notSees.push({ section: section.id, title: section.title, reason: entryReason(state, section.id, userId, 'кафедра не найдена') });
+      continue;
+    }
+    if (section.id === 'dynamics') {
+      const dyn = dynamicsAccessFor(project, { id: user.id, email: user.email, display_name: user.name }, false);
+      if (dyn.allowed) {
+        sees.push({ section: section.id, title: section.title, detail: dyn.byCode ? 'всегда, список в коде' : 'просмотр' });
+        continue;
+      }
+      notSees.push({
+        section: section.id,
+        title: section.title,
+        reason: dyn.noAnalytics ? 'нет доступа к аналитике посещений' : entryReason(state, section.id, userId),
+      });
+      continue;
+    }
+    if (section.id === 'analytics' || section.id === 'director') {
+      const { canViewSharedVisitChecklistAnalytics, canUseDirectorSummary } = require('./visit-checklist-analytics-access');
+      const person = { id: user.id, email: user.email, display_name: user.name, permissions: [] };
+      const byCode = section.id === 'analytics' ? canViewSharedVisitChecklistAnalytics(person) : canUseDirectorSummary(person);
+      const byScreen = state.entries.some((e) => e.section === section.id && e.userId === userId && e.right === 'view' && require('./visit-checklist-analytics-access').sectionEntryState(e) === 'active');
+      if (byCode || byScreen) {
+        sees.push({ section: section.id, title: section.title, detail: byCode ? 'всегда, список в коде' : 'просмотр' });
+        continue;
+      }
+      notSees.push({ section: section.id, title: section.title, reason: `${entryReason(state, section.id, userId)} (права кабинета здесь не проверяются)` });
       continue;
     }
     if (section.link) {
       notSees.push({ section: section.id, title: section.title, reason: 'доступ настраивается на своём экране', link: section.link });
       continue;
     }
-    if (section.modes && state.modes[section.id] === 'all') {
-      sees.push({ section: section.id, title: section.title, detail: 'форма открыта всем' });
+    if (section.modes) {
+      const { canViewSharedVisitChecklistAnalytics, activeSectionEntries } = require('./visit-checklist-analytics-access');
+      const person = { id: user.id, email: user.email, display_name: user.name, permissions: [] };
+      const extra = [];
+      if (section.id === 'tutor') {
+        const sheets = canViewSharedVisitChecklistAnalytics(person) || activeSectionEntries(state, userId, 'tutor').some((e) => e.right === 'view_sheets');
+        extra.push(sheets ? 'листы тьюторов видит' : 'листы тьюторов не видит');
+      }
+      const fill =
+        state.modes[section.id] !== 'selected'
+          ? 'форма открыта всем'
+          : canViewSharedVisitChecklistAnalytics(person)
+            ? 'всегда, список в коде'
+            : activeSectionEntries(state, userId, section.id).some((e) => e.right === FORM_FILL_RIGHT[section.id])
+              ? 'заполняет'
+              : null;
+      if (fill) sees.push({ section: section.id, title: section.title, detail: [fill, ...extra].join(', ') });
+      else notSees.push({ section: section.id, title: section.title, reason: [`только выбранным: ${entryReason(state, section.id, userId)}`, ...extra].join(', ') });
       continue;
     }
     notSees.push({ section: section.id, title: section.title, reason: 'проверка этого раздела во втором выпуске' });
@@ -1128,7 +1251,7 @@ async function readSectionAccessScreen(pool, actor, viaAdminKey, query = {}) {
       .reverse()
       .map((l) => {
         const e = byId.get(l.entryId);
-        return { ...l, byName: (who(l.by) || {}).name || null, section: e ? e.section : null, userName: e ? (who(e.userId) || {}).name : null };
+        return { ...l, byName: (who(l.by) || {}).name || null, section: e ? e.section : l.section || null, userName: e ? (who(e.userId) || {}).name : null };
       }),
   };
 }
@@ -1170,14 +1293,45 @@ async function changeSectionAccess(pool, actor, viaAdminKey, body = {}) {
       if (until < moscowToday()) throw problem(400, 'Дата окончания уже прошла');
     }
     const entry = { id: randomUUID(), section: section.id, right, userId, departments, from: at, until, addedBy: by, addedAt: at, revokedBy: null, revokedAt: null };
+    // «Динамика» без «Аналитики посещений» не видна: оба раздела открываются только с подтверждением, иначе записи нет.
+    const target = (await usersByIds(pool, [userId])).get(userId);
+    const person = { id: userId, email: target.email, display_name: target.name, permissions: [] };
+    const addAnalytics = section.id === 'dynamics' && !analyticsViewFromState(projectSectionAccess(project), person);
+    if (addAnalytics && body.with_analytics !== true) {
+      const err = problem(409, DYNAMICS_NEEDS_ANALYTICS_MESSAGE);
+      err.details = { needs_analytics: true };
+      throw err;
+    }
+    const analyticsEntry = addAnalytics
+      ? { ...entry, id: randomUUID(), section: 'analytics', right: 'view', departments: [] }
+      : null;
     await inTransaction(pool, (tx) =>
       writeSectionAccess(tx, project.id, (state) => {
+        if (analyticsEntry) {
+          state.entries.push(analyticsEntry);
+          state.log.push({ at, by, action: 'add', entryId: analyticsEntry.id });
+        }
         state.entries.push(entry);
         state.log.push({ at, by, action: 'add', entryId: entry.id });
         return true;
       }),
     );
-    return { ok: true, entry };
+    return { ok: true, entry, ...(analyticsEntry ? { analyticsEntry } : {}) };
+  }
+  if (body.action === 'set_mode') {
+    const section = SECTION_ACCESS_SECTIONS.find((s) => s.id === body.section && s.modes);
+    if (!section) throw problem(400, 'Режим есть только у чек-листов');
+    const mode = oneOf(body.mode, ['all', 'selected']);
+    if (!mode) throw problem(400, 'Неизвестный режим');
+    await inTransaction(pool, (tx) =>
+      writeSectionAccess(tx, project.id, (state) => {
+        if (state.modes[section.id] === mode) return false;
+        state.modes[section.id] = mode;
+        state.log.push({ at, by, action: mode === 'all' ? 'mode_all' : 'mode_selected', entryId: null, section: section.id });
+        return true;
+      }),
+    );
+    return { ok: true, mode };
   }
   if (body.action === 'revoke') {
     const entryId = typeof body.entry_id === 'string' ? body.entry_id : '';
@@ -1200,10 +1354,36 @@ async function changeSectionAccess(pool, actor, viaAdminKey, body = {}) {
 /** «Мои разделы» для меню чек-листа: один ответ на все пункты, с номером учётной записи. */
 async function mySections(pool, actor, viaAdminKey) {
   const { sectionAccessRole } = require('./visit-checklist-analytics-access');
+  const { resolveDefaultSharedProject } = require('./visit-checklist-cloud-snapshot');
   const reports = await lessonReportsMenuAccess(pool, actor, viaAdminKey);
+  let dynamics = { allowed: false, byCode: false };
+  let projectId = null;
+  try {
+    const project = await resolveDefaultSharedProject(pool);
+    if (project) dynamics = dynamicsAccessFor(project, actor, viaAdminKey);
+    if (project) projectId = Number(project.id);
+  } catch {
+    /* нет проекта: «Динамика» только по ключам в коде, их видит GET проекта */
+  }
+  const [analytics, director, tutorSheets, ...forms] = await Promise.all([
+    sectionViewGranted(pool, actor, viaAdminKey, 'analytics'),
+    sectionViewGranted(pool, actor, viaAdminKey, 'director'),
+    sectionViewGranted(pool, actor, viaAdminKey, 'tutor', undefined, 'view_sheets'),
+    ...Object.keys(FORM_FILL_RIGHT).map((id) => formAccessFor(pool, viaAdminKey ? null : actor, id)),
+  ]);
+  const formAccess = Object.fromEntries(Object.keys(FORM_FILL_RIGHT).map((id, i) => [id, forms[i]]));
   return {
     user_id: actor && actor.id != null ? Number(actor.id) : null,
-    sections: { department_reports: reports },
+    // Номер общего проекта: страница аналитики открывает его тем, кому сводный дашборд группы аналитики закрыт.
+    project_id: analytics || director || dynamics.allowed ? projectId : null,
+    sections: {
+      department_reports: reports,
+      dynamics,
+      analytics: { allowed: analytics },
+      director: { allowed: director },
+      tutor_sheets: { allowed: tutorSheets },
+      forms: formAccess,
+    },
     section_access: sectionAccessRole(actor, viaAdminKey),
   };
 }
@@ -1235,6 +1415,12 @@ module.exports = {
   notifyLessonReportLeaders,
   SECTION_CLOSED_MESSAGE,
   lessonReportAccessFor,
+  dynamicsAccessFor,
+  sectionViewGranted,
+  formAccessFor,
+  formIdForGeneral,
+  FORM_CLOSED_MESSAGE,
+  FORM_LOGIN_MESSAGE,
   readSectionAccessScreen,
   changeSectionAccess,
   mySections,

@@ -186,8 +186,13 @@ type Props = {
   canEditResponses?: boolean;
   /** Сохранённая правка: заменить запись в списке ответов, чтобы пересчитались все экраны. */
   onResponseEdited?: (row: LessonVisitResponseRow) => void;
-  /** Сервер открыл раздел «Динамика» и его листы в выгрузке (ТЗ 09.12.2026). */
+  /**
+   * Трое из списка в коде (ТЗ 09.12.2026): «Динамика» и вместе с ней «Сводка по педагогу», листы
+   * «Отправка отчётов» и «Нет в справочнике». Только они, записи экрана «Доступ к разделам» сюда не попадают.
+   */
   canViewDynamics?: boolean;
+  /** Только просмотр «Динамики» (вкладка, блок в карточке учителя, её листы в выгрузке): ключ из кода или запись экрана (ТЗ 1). */
+  canViewDynamicsTab?: boolean;
   /** Сервер открыл PDF «Отчёт по уроку» и «Сводка по педагогу» (ТЗ 10.12.2026); departments = null: все кафедры. */
   reportPdf?: VisitReportPdfAccess;
   /**
@@ -2102,10 +2107,12 @@ export default function VisitChecklistReportDashboard({
   canEditResponses = false,
   onResponseEdited,
   canViewDynamics = false,
+  canViewDynamicsTab,
   reportPdf,
   tutorData,
 }: Props) {
   const [editingId, setEditingId] = useState<number | null>(null);
+  const dynamicsTab = canViewDynamics || canViewDynamicsTab === true;
   // Пункт меню «Отчёты по урокам кафедры»: аналитика тоже проверяет доступ (раньше только форма и «Моя обратная связь»).
   useEffect(() => {
     void refreshLessonReportsMenu();
@@ -2176,7 +2183,7 @@ export default function VisitChecklistReportDashboard({
     [baseReport, links],
   );
   // «Динамика» без доступа открывает «Сводку».
-  const view = reportViewFor(params.get("reportView"), canViewDynamics),
+  const view = reportViewFor(params.get("reportView"), dynamicsTab),
     teacher = params.get("reportTeacher"),
     lessonId = params.get("reportLesson");
   // Чек-листы тьютора нужны вкладке «Онлайн-уроки» и карточке урока; загружаются один раз.
@@ -2547,7 +2554,7 @@ export default function VisitChecklistReportDashboard({
     now,
   });
   const dynamicsView =
-    canViewDynamics && view === "dynamics" && !detail ? buildDynamicsView(dynamicsArgs()) : null;
+    dynamicsTab && view === "dynamics" && !detail ? buildDynamicsView(dynamicsArgs()) : null;
   // Щелчок по ячейке учителя с несколькими уроками: список «Уроки» этого учителя за даты периода.
   const dynTeacher = params.get("dynTeacher") || "",
     dynCell = params.get("dynCell") || "";
@@ -2583,7 +2590,7 @@ export default function VisitChecklistReportDashboard({
   })();
   // «Динамика по модулям» в карточке учителя: та же dynamicsTable по одному учителю, без фильтров страницы.
   const teacherDynamics = (() => {
-    if (!canViewDynamics || !teacher || lessonId) return null;
+    if (!dynamicsTab || !teacher || lessonId) return null;
     const person = report.teachers.find((t) => t.key === teacher);
     if (!person) return null;
     const modules = dynamicsModules(now || new Date());
@@ -3476,7 +3483,7 @@ export default function VisitChecklistReportDashboard({
           Дата: l.confirmed_at,
         })),
       );
-      if (canViewDynamics) {
+      if (dynamicsTab) {
         // «Динамика»: строки как на экране в выбранном режиме; по блокам: учитель × блок × период.
         const dyn = buildDynamicsView(dynamicsArgs());
         sheet(
@@ -3520,7 +3527,7 @@ export default function VisitChecklistReportDashboard({
         sheet("Динамика по блокам", byBlock);
         // «Отправка отчётов» (ТЗ 15.12.2026): только трое из списка «Динамики»; журнал отправок с сервера.
         let reportsLog: LessonReportsSection | null = null;
-        try {
+        if (canViewDynamics) try {
           reportsLog = await getLessonReportsSection();
         } catch {
           reportsLog = null;
@@ -3831,7 +3838,7 @@ export default function VisitChecklistReportDashboard({
         <>
           <div className="vcr-navbar">
             <nav className="vcr-navigation" aria-label="Разделы аналитики">
-              {reportNavViews(canViewDynamics).map(([id, name]) => (
+              {reportNavViews(dynamicsTab).map(([id, name]) => (
                 <button
                   key={id}
                   aria-current={view === id ? "page" : undefined}

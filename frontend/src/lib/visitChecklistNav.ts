@@ -16,6 +16,7 @@ import { LESSON_VISIT_SCHEDULE_LEGACY_PATH, LESSON_VISIT_SCHEDULE_PATH } from '.
 import { isPulseSpreadsheetsPath } from './pulseSpreadsheetsAccess.ts';
 import { hasStaffSessionHint } from './staffSession.ts';
 import {
+  VISIT_CHECKLIST_ANALYTICS_PATH,
   VISIT_CHECKLIST_ANALYTICS_TITLE,
   VISIT_CHECKLIST_DIRECTOR_PATH,
   VISIT_CHECKLIST_DIRECTOR_TITLE,
@@ -59,7 +60,15 @@ export const MY_SECTIONS_RECHECK_MS = 10 * 60 * 1000;
 export const SECTION_CLOSED_MESSAGE = 'Раздел пока недоступен. Доступ назначает И.С. Костюкович';
 
 export type LessonReportsMenu = { allowed: boolean; newCount: number; checkedAt: number };
-type MySectionsCache = { userId: number | null; departmentReports: boolean; newCount: number; checkedAt: number };
+type MySectionsCache = {
+  userId: number | null;
+  departmentReports: boolean;
+  newCount: number;
+  checkedAt: number;
+  /** Просмотр с экрана «Доступ к разделам»: пункты «Аналитика уроков» и «Чек-лист директора», если оболочка их не дала. */
+  analytics: boolean;
+  director: boolean;
+};
 
 function menuStore(): Storage | null {
   try {
@@ -89,7 +98,7 @@ function currentUserId(): number | null {
   }
 }
 function readMySections(): MySectionsCache {
-  const empty: MySectionsCache = { userId: null, departmentReports: false, newCount: 0, checkedAt: 0 };
+  const empty: MySectionsCache = { userId: null, departmentReports: false, newCount: 0, checkedAt: 0, analytics: false, director: false };
   try {
     const store = menuStore();
     store?.removeItem(LEGACY_LESSON_REPORTS_MENU_KEY);
@@ -102,6 +111,8 @@ function readMySections(): MySectionsCache {
       departmentReports: parsed.departmentReports === true,
       newCount: Math.max(0, Number(parsed.newCount) || 0),
       checkedAt: Number(parsed.checkedAt) || 0,
+      analytics: parsed.analytics === true,
+      director: parsed.director === true,
     };
   } catch {
     return empty;
@@ -121,7 +132,13 @@ export function readLessonReportsMenu(me: number | null = currentUserId()): Less
  * Запоминает ответ сервера (и отказ тоже, с временем проверки) с номером учётной записи.
  * newCount не передан: прежнее число новых сохраняется (если ответ того же сотрудника).
  */
-export function cacheLessonReportsMenu(next: { allowed: boolean; newCount?: number; userId?: number | null }): void {
+export function cacheLessonReportsMenu(next: {
+  allowed: boolean;
+  newCount?: number;
+  userId?: number | null;
+  analytics?: boolean;
+  director?: boolean;
+}): void {
   try {
     const store = menuStore();
     if (!store) return;
@@ -129,11 +146,24 @@ export function cacheLessonReportsMenu(next: { allowed: boolean; newCount?: numb
     const prev = readMySections();
     const sameUser = prev.userId === userId;
     const newCount = next.allowed ? next.newCount ?? (sameUser ? prev.newCount : 0) : 0;
-    const value: MySectionsCache = { userId: userId ?? null, departmentReports: next.allowed, newCount, checkedAt: Date.now() };
+    const value: MySectionsCache = {
+      userId: userId ?? null,
+      departmentReports: next.allowed,
+      newCount,
+      checkedAt: Date.now(),
+      analytics: next.analytics ?? (sameUser ? prev.analytics : false),
+      director: next.director ?? (sameUser ? prev.director : false),
+    };
     store.setItem(MY_SECTIONS_KEY, JSON.stringify(value));
   } catch {
     /* хранилище недоступно: пункт появится после открытия раздела по ссылке */
   }
+}
+/** Пункты аналитики и экрана директора по записям экрана «Доступ к разделам» (тот же номер учётной записи). */
+export function readScreenSectionsMenu(me: number | null = currentUserId()): { analytics: boolean; director: boolean } {
+  const cache = readMySections();
+  if (cachedForAnotherUser(cache, me)) return { analytics: false, director: false };
+  return { analytics: cache.analytics, director: cache.director };
 }
 /** Пора ли спросить сервер «мои разделы»: прошло 10 минут или ответ был для другой учётной записи. */
 export function mySectionsRecheckDue(now = Date.now(), me: number | null = currentUserId()): boolean {
@@ -206,11 +236,14 @@ export function visitChecklistNavItems(opts?: {
       : []),
     { to: LESSON_VISIT_SCHEDULE_PATH, title: 'График посещения' },
   ];
+  const screen = readScreenSectionsMenu();
   const directorPath =
     opts?.directorPath ||
-    (opts?.analyticsPath === VISIT_CHECKLIST_DIRECTOR_PATH ? VISIT_CHECKLIST_DIRECTOR_PATH : null);
+    (opts?.analyticsPath === VISIT_CHECKLIST_DIRECTOR_PATH ? VISIT_CHECKLIST_DIRECTOR_PATH : null) ||
+    (screen.director ? VISIT_CHECKLIST_DIRECTOR_PATH : null);
   const analyticsPath =
-    opts?.analyticsPath && opts.analyticsPath !== VISIT_CHECKLIST_DIRECTOR_PATH ? opts.analyticsPath : null;
+    (opts?.analyticsPath && opts.analyticsPath !== VISIT_CHECKLIST_DIRECTOR_PATH ? opts.analyticsPath : null) ||
+    (screen.analytics ? VISIT_CHECKLIST_ANALYTICS_PATH : null);
   if (directorPath) {
     items.push({
       to: directorPath,

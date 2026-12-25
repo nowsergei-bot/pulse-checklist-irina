@@ -2034,3 +2034,44 @@ export function phenomenonEditImpact(
     after: measure(records.map((r) => (r.id === recordId ? edited : r)), edited),
   };
 }
+
+/**
+ * Запрос отправки чек-листа (очный, онлайн, тьютор), ТЗ 25.12.2026.
+ * Режим «всем» (withSession = false): запрос как раньше, только Content-Type, без токена и без cookies
+ * (API на другом домене, шлюз на OPTIONS часто отвечает ACAO:* и запрос с cookies браузер отклонит).
+ * Режим «только выбранным»: с сессией по правилу withSessionInit (api/http.ts): есть токен вкладки,
+ * значит Authorization и credentials 'omit'; токена нет, значит cookies ('include') и X-CSRF-Token.
+ */
+export function publicResponseRequest(
+  body: { general: Record<string, string>; answers: Record<string, string | string[]> },
+  withSession: boolean,
+  session: { bearer?: string | null; csrf?: string | null } = {},
+): RequestInit {
+  const headers: Record<string, string> = { "Content-Type": "application/json" };
+  const request: RequestInit = { method: "POST", headers, body: JSON.stringify(body) };
+  if (!withSession) return request;
+  const bearer = String(session.bearer || "").trim();
+  if (bearer) {
+    headers.Authorization = `Bearer ${bearer}`;
+    return { ...request, credentials: "omit" };
+  }
+  const csrf = String(session.csrf || "").trim();
+  if (csrf) headers["X-CSRF-Token"] = csrf;
+  return { ...request, credentials: "include" };
+}
+
+/** Ответ сервера на отправку формы (без привязки к fetch, чтобы проверять тестом). */
+export type PublicResponseResult = { ok: boolean; status: number; data: { needs_login?: boolean } & Record<string, unknown> };
+
+/**
+ * Отправка с одним повтором: режим переключили на «только выбранным», пока форма была открыта,
+ * и сервер ответил 403 needs_login на запрос без сессии. Тогда один раз повторяем с сессией.
+ */
+export async function sendPublicResponse(
+  send: (withSession: boolean) => Promise<PublicResponseResult>,
+  withSession: boolean,
+): Promise<PublicResponseResult> {
+  const first = await send(withSession);
+  if (!withSession && first.status === 403 && first.data?.needs_login === true) return send(true);
+  return first;
+}

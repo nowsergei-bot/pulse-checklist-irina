@@ -1,6 +1,8 @@
 import { jdPreviewHeaders } from '../lib/jobDescriptions/preview';
 
 import { API_BASE, apiFetch, adminHeaders, parseJson, apiErrText, clientAppBase } from './http';
+import { publicResponseRequest, sendPublicResponse } from '../lib/lessonVisitChecklist/publicForm';
+import { getStaffCsrf, resolveStaffBearer } from '../lib/staffSession';
 
 /** Доступ к PDF отчётам для администрации (решает сервер): departments = null, если все кафедры. */
 export type VisitReportPdfAccess = { allowed: boolean; departments: string[] | null };
@@ -652,20 +654,20 @@ export async function getPublicLessonVisitForm(formToken: string): Promise<{
 export async function postPublicLessonVisitResponse(
   formToken: string,
   body: { general: Record<string, string>; answers: Record<string, string | string[]> },
+  opts: { withSession?: boolean } = {},
 ): Promise<{ ok: boolean; response: { id: number; created_at: string } }> {
   const enc = encodeURIComponent(formToken);
-  const res = await fetch(`${API_BASE}/api/public/lesson-visit-form/${enc}/responses`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body),
-  });
-  const data = await parseJson<{
-    ok?: boolean;
-    response?: { id: number; created_at: string };
-    error?: string;
-    message?: string;
-  }>(res);
-  if (!res.ok || !data.response) throw new Error(data.message || data.error || res.statusText);
+  // «Всем»: запрос как раньше, без сессии. «Только выбранным»: с сессией, по ней сервер узнаёт сотрудника (ТЗ 25.12.2026).
+  const result = await sendPublicResponse(async (withSession) => {
+    const res = await fetch(
+      `${API_BASE}/api/public/lesson-visit-form/${enc}/responses`,
+      publicResponseRequest(body, withSession, { bearer: resolveStaffBearer(), csrf: getStaffCsrf() }),
+    );
+    const data = await parseJson<Record<string, unknown>>(res);
+    return { ok: res.ok, status: res.status, data: data ?? {} };
+  }, opts.withSession === true);
+  const data = result.data as { response?: { id: number; created_at: string }; error?: string; message?: string };
+  if (!result.ok || !data.response) throw new Error(data.message || data.error || `Ошибка ${result.status}`);
   return { ok: true, response: data.response };
 }
 

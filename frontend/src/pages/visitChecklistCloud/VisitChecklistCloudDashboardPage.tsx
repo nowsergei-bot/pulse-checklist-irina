@@ -127,11 +127,18 @@ function LegacyVisitChecklistCloudDashboardPage({
   // «Доступ к разделам» (ТЗ 1, 23.12.2026): кнопку видят И.С. Костюкович и двое наблюдающих; решает сервер.
   const [sectionAccessRole, setSectionAccessRole] = useState<'manager' | 'viewer' | null>(null);
   const [sectionAccessOpen, setSectionAccessOpen] = useState(false);
+  // «Динамика» с экрана «Доступ к разделам»: только просмотр вкладки (остальное по-прежнему по canViewDynamics).
+  const [dynamicsTabByScreen, setDynamicsTabByScreen] = useState(false);
+  // Просмотр по записи экрана: сводный дашборд группы аналитики закрыт, общий проект называет сервер.
+  const [screenProjectId, setScreenProjectId] = useState<number | null>(null);
   useEffect(() => {
     let cancelled = false;
     getMySections()
       .then((mine) => {
-        if (!cancelled) setSectionAccessRole(mine.sectionAccess);
+        if (cancelled) return;
+        setSectionAccessRole(mine.sectionAccess);
+        setDynamicsTabByScreen(mine.dynamics.allowed);
+        setScreenProjectId(mine.projectId);
       })
       .catch(() => {});
     return () => {
@@ -182,7 +189,9 @@ function LegacyVisitChecklistCloudDashboardPage({
   const dashPdfRef = useRef<HTMLDivElement>(null);
   const cardPdfRef = useRef<HTMLElement>(null);
 
-  const projectId = dash?.project?.id ?? projectHint;
+  const projectId = dash?.project?.id ?? projectHint ?? (dash || loading ? undefined : screenProjectId ?? undefined);
+  // Сводный дашборд и архив только группе аналитики: у просмотра по записи экрана нет ни ошибки, ни кнопки архива.
+  const screenViewOnly = !dash && !loading && screenProjectId != null;
   useDocumentTitle('Аналитика уроков');
 
   const loadDash = useCallback(async () => {
@@ -224,7 +233,7 @@ function LegacyVisitChecklistCloudDashboardPage({
       setCanEditResponses(pack?.canEditResponses === true);
       setCanViewDynamics(pack?.canViewDynamics === true);
       setReportPdf(pack?.reportPdf ?? { allowed: false, departments: [] });
-      onDirectorSummary(pack?.directorSummary === true);
+      onDirectorSummary(pack?.directorSummary === true && !screenViewOnly);
       setLiveReady(true);
     }).catch((error) => {
       if (!cancelled) {
@@ -491,7 +500,7 @@ function LegacyVisitChecklistCloudDashboardPage({
           </div>
         ) : null}
         {projectId && !liveReady ? <p role="status">Загружаем ответы для сводки…</p> : null}
-        {projectId && liveReady && !liveLoadErr ? <VisitChecklistReportDashboard projectId={projectId} responses={liveResponses} checklist={liveChecklist} directory={liveDirectory || defaultSeed.directory} staffUnits={liveStaffUnits} canEditResponses={canEditResponses} canViewDynamics={canViewDynamics} reportPdf={reportPdf} onResponseEdited={(saved) => setLiveResponses((rows) => rows.map((r) => (r.id === saved.id ? saved : r)))} /> : null}
+        {projectId && liveReady && !liveLoadErr ? <VisitChecklistReportDashboard projectId={projectId} responses={liveResponses} checklist={liveChecklist} directory={liveDirectory || defaultSeed.directory} staffUnits={liveStaffUnits} canEditResponses={canEditResponses} canViewDynamics={canViewDynamics} canViewDynamicsTab={dynamicsTabByScreen} reportPdf={reportPdf} onResponseEdited={(saved) => setLiveResponses((rows) => rows.map((r) => (r.id === saved.id ? saved : r)))} /> : null}
         {canArchive || sectionAccessRole || canViewDynamics ? (
           <p className={`vcd-archive-link ${VCD_PDF_HIDE_CLASS}`}>
             {canArchive ? (
@@ -690,7 +699,7 @@ function LegacyVisitChecklistCloudDashboardPage({
         ) : null}
       </div>
 
-      {loadErr ? (
+      {loadErr && !screenViewOnly ? (
         <p className="err card glass-surface" style={{ marginTop: '1rem', padding: '0.85rem' }}>
           {loadErr}
         </p>

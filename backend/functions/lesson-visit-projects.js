@@ -111,6 +111,19 @@ function isSharedVisitViewer(user, sessionUser) {
   return canViewSharedVisitChecklistAnalytics(visitChecklistAnalyticsActor(user, sessionUser));
 }
 
+/**
+ * Только чтение общего проекта (список проектов, проект, ответы): группа аналитики или запись экрана
+ * «Доступ к разделам» на просмотр «Аналитики посещений» или «Сводки для директора» (ТЗ 1, 23.12.2026).
+ * Действия (карточки, ИИ, пересборка, шаблоны PDF, листы тьюторов, правка) по-прежнему проверяют isSharedVisitViewer и свои списки.
+ */
+async function isSharedVisitReader(pool, user, viaAdminKey, sessionUser) {
+  if (isSharedVisitViewer(user, sessionUser)) return true;
+  if (viaAdminKey) return false;
+  const { sectionViewGranted } = require('./lib/visit-report-delivery');
+  const actor = visitChecklistAnalyticsActor(user, sessionUser);
+  return (await sectionViewGranted(pool, actor, viaAdminKey, 'analytics')) || sectionViewGranted(pool, actor, viaAdminKey, 'director');
+}
+
 async function assertScope(pool, projectId, scope, opts) {
   const r = await pool.query(`SELECT id, user_id FROM lesson_visit_projects WHERE id = $1`, [projectId]);
   if (!r.rows.length) return { ok: false, code: 404 };
@@ -219,12 +232,29 @@ function canEditResponsesFor(user, viaAdminKey, sessionUser) {
   return !viaAdminKey && responseEditLib.canEditResponses(visitChecklistAnalyticsActor(user, sessionUser));
 }
 
+/**
+ * Читает общий проект только по записи экрана «Доступ к разделам» (не список в коде, не ключ API).
+ * Таким не отдаём ссылки директора: по публичной ссылке данные открываются без входа и не закрываются
+ * кнопкой «Убрать доступ» (ТЗ 25.12.2026).
+ */
+function readsOnlyByScreen(user, viaAdminKey, sessionUser, reader) {
+  return Boolean(reader) && !viaAdminKey && !isSharedVisitViewer(user, sessionUser);
+}
+const withoutDirectorTokens = (project) => {
+  const { director_share_token: _d, la_director_token: _l, ...rest } = project;
+  return rest;
+};
+const draftWithoutDirectorToken = (draft) => {
+  const { lessonAnalyticsDirectorToken: _t, ...rest } = draft || {};
+  return rest;
+};
+
 async function handleListLessonVisitProjects(pool, user, viaAdminKey, sessionUser) {
   const denied = requireAccess(user, viaAdminKey, sessionUser);
   if (denied) return denied;
   const scope = resolveProjectOwner(user, viaAdminKey, sessionUser);
-  const sharedViewer = isSharedVisitViewer(user, sessionUser);
   try {
+    const sharedViewer = await isSharedVisitReader(pool, user, viaAdminKey, sessionUser);
     const r =
       scope.apiKey === true
         ? await pool.query(
@@ -239,7 +269,7 @@ async function handleListLessonVisitProjects(pool, user, viaAdminKey, sessionUse
           )
         : sharedViewer
           ? await pool.query(
-              `SELECT p.id, p.title, p.created_at, p.updated_at, p.form_token, p.director_share_token,
+              `SELECT p.id, p.user_id, p.title, p.created_at, p.updated_at, p.form_token, p.director_share_token,
                       COALESCE((SELECT COUNT(*)::int FROM lesson_visit_responses r WHERE r.project_id = p.id), 0) AS response_count,
                       COALESCE(p.state_json->'draft'->>'lessonAnalyticsDirectorToken', '') AS la_director_token
                FROM lesson_visit_projects p
@@ -259,8 +289,13 @@ async function handleListLessonVisitProjects(pool, user, viaAdminKey, sessionUse
              LIMIT 100`,
             [scope.userId],
           );
+    const screenOnly = readsOnlyByScreen(user, viaAdminKey, sessionUser, sharedViewer);
     return json(200, {
-      projects: r.rows.map((p) => ({ ...p, title: displayVisitChecklistTitle(p.title) })),
+      projects: r.rows.map(({ user_id: ownerId, ...p }) => {
+        const shown = { ...p, title: displayVisitChecklistTitle(p.title) };
+        // Общий проект по записи экрана: без ссылок директора (свой личный проект как раньше).
+        return screenOnly && ownerId == null ? withoutDirectorTokens(shown) : shown;
+      }),
     });
   } catch (err) {
     const mapped = schemaErrorResponse(err);
@@ -423,9 +458,8 @@ async function handleGetLessonVisitProject(pool, user, viaAdminKey, sessionUser,
   if (denied) return denied;
   const scope = resolveProjectOwner(user, viaAdminKey, sessionUser);
   try {
-    const check = await assertScope(pool, pid, scope, {
-      readShared: isSharedVisitViewer(user, sessionUser),
-    });
+    const reader = await isSharedVisitReader(pool, user, viaAdminKey, sessionUser);
+    const check = await assertScope(pool, pid, scope, { readShared: reader });
     if (!check.ok) return json(check.code, { error: 'Not found' });
 
     const r = await pool.query(
@@ -439,12 +473,18 @@ async function handleGetLessonVisitProject(pool, user, viaAdminKey, sessionUser,
     const presented = { ...row, title: draft.title };
     // Подразделения отдаём только аналитике (сессия с правом на сводку или ключ API), не владельцу личного проекта.
     const staff_units =
-      viaAdminKey || isSharedVisitViewer(user, sessionUser) ? await loadTeacherUnits(pool, draft) : {};
+      viaAdminKey || reader ? await loadTeacherUnits(pool, draft) : {};
     // Признак считает сервер по сессии; список новых учителей получает только тот, кому открыт экран директора.
-    const directorSummary = isDirectorSummaryUser(viaAdminKey, user, sessionUser);
+    // Экран директора: список в коде или запись «просмотр» экрана «Доступ к разделам» (сохранять список она не даёт).
+    const directorSummary =
+      isDirectorSummaryUser(viaAdminKey, user, sessionUser) ||
+      (await require('./lib/visit-report-delivery').sectionViewGranted(pool, visitChecklistAnalyticsActor(user, sessionUser), viaAdminKey, 'director'));
     const { newTeacherIds: _hidden, ...draftWithoutList } = draft;
-    const visibleDraft = directorSummary ? draft : draftWithoutList;
-    const payload = buildProjectGetPayload(presented, visibleDraft);
+    const listedDraft = directorSummary ? draft : draftWithoutList;
+    // Общий проект по записи экрана: ни ссылки директора, ни ссылки аналитики уроков (ТЗ 25.12.2026).
+    const screenOnly = readsOnlyByScreen(user, viaAdminKey, sessionUser, reader) && check.row.user_id == null;
+    const visibleDraft = screenOnly ? draftWithoutDirectorToken(listedDraft) : listedDraft;
+    const payload = buildProjectGetPayload(screenOnly ? withoutDirectorTokens(presented) : presented, visibleDraft);
     return json(200, {
       ...payload,
       project: { ...payload.project, form_token: row.form_token, response_count },
@@ -723,6 +763,14 @@ async function handleGetPublicLatestLessonVisitForm(pool) {
   }
 }
 
+/** Режимы форм для страницы («всем» / «только выбранным»); сессия здесь не нужна, решение о себе страница спрашивает отдельно. */
+async function publicFormModes(pool, ids) {
+  const { formAccessFor } = require('./lib/visit-report-delivery');
+  const out = {};
+  for (const id of ids) out[id] = (await formAccessFor(pool, null, id)).mode;
+  return out;
+}
+
 async function handleGetPublicLessonVisitForm(pool, tokenRaw) {
   try {
     if (tutorLib.isTutorToken(tokenRaw)) {
@@ -735,6 +783,7 @@ async function handleGetPublicLessonVisitForm(pool, tokenRaw) {
         checklist: form,
         directory: { departments: [], teachers: [] },
         allow_multiple_responses: true,
+        access_modes: await publicFormModes(pool, ['tutor']),
       });
     }
     if (isPhenomenonToken(tokenRaw)) {
@@ -747,6 +796,7 @@ async function handleGetPublicLessonVisitForm(pool, tokenRaw) {
         // Только «Другие сотрудники» из базы; основной справочник форма берёт из основного проекта.
         directory: phenomenonLib.phenomenonExtraDirectory(phDraft),
         allow_multiple_responses: true,
+        access_modes: await publicFormModes(pool, ['phenomenon']),
       });
     }
     const row = await loadProjectByFormToken(pool, tokenRaw);
@@ -763,6 +813,7 @@ async function handleGetPublicLessonVisitForm(pool, tokenRaw) {
       directory: draft.directory,
       media: photos.length ? { photos } : undefined,
       allow_multiple_responses: draft.allowMultipleResponses !== false,
+      access_modes: await publicFormModes(pool, ['onsite', 'online']),
     });
   } catch (err) {
     const mapped = schemaErrorResponse(err);
@@ -771,8 +822,26 @@ async function handleGetPublicLessonVisitForm(pool, tokenRaw) {
   }
 }
 
+/**
+ * Режим формы «только выбранным» (экран «Доступ к разделам», ТЗ 1): и из кабинета, и по публичной ссылке
+ * сервер проверяет сессию отправителя. Режим «всем» (по умолчанию) ничего не меняет.
+ * Ответ 403 или null, если отправить можно. Уже собранные листы не меняются.
+ */
+async function formClosedFor(pool, event, formId) {
+  const delivery = require('./lib/visit-report-delivery');
+  const first = await delivery.formAccessFor(pool, null, formId);
+  if (first.mode === 'all') return null;
+  const actor = await phenomenonLib.resolvePhenomenonActor(pool, event);
+  // Без входа в Пульс при «только выбранным»: просим войти (отправка с формы идёт с сессией).
+  if (!actor) return json(403, { error: 'Forbidden', message: delivery.FORM_LOGIN_MESSAGE, needs_login: true });
+  const decision = await delivery.formAccessFor(pool, actor, formId);
+  return decision.allowed ? null : json(403, { error: 'Forbidden', message: delivery.FORM_CLOSED_MESSAGE });
+}
+
 /** Ответ тьютора: только сохранение, в аналитику посещений и итоги учителей не попадает. */
 async function postTutorResponse(pool, event) {
+  const closed = await formClosedFor(pool, event, 'tutor');
+  if (closed) return closed;
   const row = await tutorLib.ensureTutorProject(pool);
   if (!row) return json(404, { error: 'Not found' });
   const body = parseAllowedBody(event, ['general', 'answers']);
@@ -796,6 +865,8 @@ async function postPhenomenonResponse(pool, event) {
       return json(403, { error: 'Forbidden', message: PHENOMENON_CLOSED_MESSAGE });
     }
   }
+  const closed = await formClosedFor(pool, event, 'phenomenon');
+  if (closed) return closed;
   const row = await ensurePhenomenonProject(pool);
   if (!row) return json(404, { error: 'Not found' });
   const body = parseAllowedBody(event, ['general', 'answers']);
@@ -824,6 +895,9 @@ async function handlePostPublicLessonVisitResponse(pool, tokenRaw, event) {
     const body = parseAllowedBody(event, ['general', 'answers']);
     const general = body.general && typeof body.general === 'object' ? body.general : {};
     const answers = body.answers && typeof body.answers === 'object' ? body.answers : {};
+    // «Только выбранным» с экрана «Доступ к разделам»: очный или онлайн-чек-лист по формату урока (ТЗ 1).
+    const closed = await formClosedFor(pool, event, require('./lib/visit-report-delivery').formIdForGeneral(general));
+    if (closed) return closed;
 
     const ins = await pool.query(
       `INSERT INTO lesson_visit_responses (project_id, answers_json)
@@ -907,14 +981,18 @@ async function handleListLessonVisitResponses(pool, user, viaAdminKey, sessionUs
   if (denied) return denied;
   const scope = resolveProjectOwner(user, viaAdminKey, sessionUser);
   try {
+    const tok = await pool.query('SELECT form_token FROM lesson_visit_projects WHERE id = $1', [pid]);
+    // Листы тьюторов по записи экрана «Доступ к разделам» открывают только проект тьютора, не основной чек-лист.
+    const tutorSheetsByScreen =
+      tutorLib.isTutorToken(tok.rows[0] && tok.rows[0].form_token) &&
+      (await require('./lib/visit-report-delivery').sectionViewGranted(pool, viaAdminKey ? null : visitChecklistAnalyticsActor(user, sessionUser), viaAdminKey, 'tutor', undefined, 'view_sheets'));
     const check = await assertScope(pool, pid, scope, {
-      readShared: isSharedVisitViewer(user, sessionUser),
+      readShared: tutorSheetsByScreen || (await isSharedVisitReader(pool, user, viaAdminKey, sessionUser)),
     });
     if (!check.ok) return json(check.code, { error: 'Not found' });
 
     // Ответы феноменального урока: только тем, кому открыта его аналитика (см. canViewPhenomenonAnalytics).
     // Ключ API и полный доступ администратора сами по себе ответы не открывают.
-    const tok = await pool.query('SELECT form_token FROM lesson_visit_projects WHERE id = $1', [pid]);
     if (isPhenomenonToken(tok.rows[0] && tok.rows[0].form_token)) {
       const actor = viaAdminKey ? null : visitChecklistAnalyticsActor(user, sessionUser);
       if (!phenomenonLib.canViewPhenomenonAnalytics(actor)) {
@@ -925,7 +1003,7 @@ async function handleListLessonVisitResponses(pool, user, viaAdminKey, sessionUs
     // Чек-листы тьютора: только группе аналитики основного чек-листа.
     if (tutorLib.isTutorToken(tok.rows[0] && tok.rows[0].form_token)) {
       const actor = viaAdminKey ? null : visitChecklistAnalyticsActor(user, sessionUser);
-      if (!tutorLib.canViewTutorResults(actor)) return json(404, { error: 'Not found' });
+      if (!tutorLib.canViewTutorResults(actor) && !tutorSheetsByScreen) return json(404, { error: 'Not found' });
       const rows = await listResponseRows(pool, pid, 5000);
       return json(200, { responses: rows, can_edit_responses: false });
     }
