@@ -2588,3 +2588,65 @@ test("Excel кафедры, «Сильные и слабые пункты»: б�
   assert.ok(sheet.length > 0);
   for (const code of ["3.5", "5.2", "5.3"]) assert.ok(!sheet.some((r) => String(r[0]).startsWith(`${code} `)), code);
 });
+
+import {
+  nonStaffPeople,
+  nonStaffSheetRows,
+  nonStaffScoreText,
+  effectiveLevelIndex as effectiveLevel25,
+  visitLessonLevelIndex as visitLessonLevel25,
+  dynamicsLessons as dynamicsLessons25,
+  attentionTeachers as attentionTeachers25,
+} from "./reportPresentation.ts";
+
+test("не сотрудники 25.12: урок есть только в списке «Не сотрудники» и листе Excel, ни в каких итогах", () => {
+  const dir: LessonVisitDirectory = { ...dir21, nonStaff: [{ key: aliasKey21("Стажёр Условный Тестович") }] };
+  const rows: LessonVisitResponseRow[] = [
+    ...rows21.filter((r) => r.id !== 8),
+    // Пометку ставит сервер (только троим); хеш справочника тоже срабатывает.
+    { ...visit21(51, "", "2026-12-15", "Наблюдатель Один Тестович", { teacher_name: "Практикант Условный Тестович", department_id: "d" }, { "12.1": "высокий" }), non_staff: true },
+    // Тот же урок 15.12, второй наблюдатель оценил ниже: уровень урока «Средний», хотя по баллам «Очень высокий».
+    { ...visit21(52, "", "2026-12-15", "Наблюдатель Два Тестович", { teacher_name: "Практикант Условный Тестович", department_id: "d" }, { "12.1": "средний" }), non_staff: true },
+    visit21(53, "", "2026-12-17", "Наблюдатель Один Тестович", { teacher_name: "Стажёр Условный Тестович", department_id: "d" }, { "1.1": "", "11.1": "недопустимое поведение" }),
+    { ...visit21(54, "", "2026-12-15", "Практикант Условный Тестович", { teacher_name: "Практикант Условный Тестович", department_id: "d", visit_format: "Самоанализ" }), non_staff: true },
+  ];
+  const report = buildLessonReport(rows, formAll, dir, at12);
+  const ids = new Set([51, 52, 53, 54]);
+  const has = (list: { id: number }[]) => list.some((v) => ids.has(v.id));
+  // Нет в итогах: уроки, неделя, учителя, «Динамика», группы поддержки, Excel кафедры.
+  assert.equal(has(report.visits), false);
+  assert.equal(has(report.weekly), false);
+  assert.ok(!report.teachers.some((t) => /Практикант|Стажёр/.test(t.name) || has(t.visits)));
+  assert.equal(dynamicsLessons25(report.visits).some((l) => ids.has(l.id) || /Практикант|Стажёр/.test(l.teacher)), false);
+  assert.ok(!attentionTeachers25(report.teachers.map((t) => ({ ...t, rows: t.visits }))).some((t) => has(t.rows)));
+  const book = departmentPeriodWorkbook({ report, directory: dir, department: "Кафедра математики", from: "2026-11-09", to: "2027-01-10" });
+  assert.ok(!/Практикант|Стажёр/.test(JSON.stringify(book)));
+  assert.deepEqual(unmatchedTeacherVisits(report.visits).filter((v) => ids.has(v.id)), []);
+  // Есть только здесь: список людей с уроками и лист «Не сотрудники».
+  assert.deepEqual(report.nonStaff.map((v) => v.id).sort(), [51, 52, 53, 54]);
+  const people = nonStaffPeople(report.nonStaff);
+  assert.deepEqual(people.map((p) => [p.name, p.lessons.length, p.lessons.flatMap((l) => (l.observations || [l]).map((o) => o.id))]), [
+    ["Практикант Условный Тестович", 1, [51, 52]],
+    ["Стажёр Условный Тестович", 1, [53]],
+  ]);
+  // Уровень урока как в отчёте по уроку: меньший из уровня по баллам и самой низкой оценки наблюдателя.
+  const practice = people[0].lessons[0];
+  assert.equal(LEVEL_NAMES[effectiveLevel25(practice)], "Очень высокий");
+  assert.equal(LEVEL_NAMES[visitLessonLevel25(practice)], "Средний");
+  assert.match(nonStaffScoreText(practice), /^\d+([,.]\d+)? из \d+$/);
+  assert.match(nonStaffScoreText(people[1].lessons[0]), / из \d+ · предварительно$/);
+  const sheet = nonStaffSheetRows(report.nonStaff);
+  assert.deepEqual(sheet.map((r) => r.ID), [51, 52, 54, 53]);
+  assert.equal(sheet[0]["Как записан учитель"], "Практикант Условный Тестович");
+  assert.equal(sheet[0]["Оценка наблюдателя"], "Высокий");
+  assert.equal(sheet[1]["Оценка наблюдателя"], "Средний");
+  assert.deepEqual(sheet.slice(0, 2).map((r) => r["Уровень урока"]), ["Средний", "Средний"]);
+  assert.equal(sheet[0]["Уровень с учётом ограничителя"], "Очень высокий");
+  assert.equal(sheet[0]["Самоанализ"], "нет");
+  assert.equal(sheet[0]["Сработавшие пункты"], "");
+  assert.equal(sheet.find((r) => r.ID === 53)!["Сработавшие пункты"], "11.1");
+  // Самоанализ не сотрудника: отдельная строка с выводами, без оценки наблюдателя и уровня урока.
+  const self = sheet.find((r) => r.ID === 54)!;
+  assert.deepEqual([self["Самоанализ"], self["Оценка наблюдателя"], self["Уровень урока"], self["Общие выводы"] !== undefined], ["да", "", "", true]);
+  assert.ok("1.1" in sheet[0] && "Общие выводы" in sheet[0]);
+});

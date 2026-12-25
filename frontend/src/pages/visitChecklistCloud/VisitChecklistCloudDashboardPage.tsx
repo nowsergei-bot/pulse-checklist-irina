@@ -492,11 +492,32 @@ function LegacyVisitChecklistCloudDashboardPage({
         ) : null}
         {projectId && !liveReady ? <p role="status">Загружаем ответы для сводки…</p> : null}
         {projectId && liveReady && !liveLoadErr ? <VisitChecklistReportDashboard projectId={projectId} responses={liveResponses} checklist={liveChecklist} directory={liveDirectory || defaultSeed.directory} staffUnits={liveStaffUnits} canEditResponses={canEditResponses} canViewDynamics={canViewDynamics} reportPdf={reportPdf} onResponseEdited={(saved) => setLiveResponses((rows) => rows.map((r) => (r.id === saved.id ? saved : r)))} /> : null}
-        {canArchive || sectionAccessRole ? (
+        {canArchive || sectionAccessRole || canViewDynamics ? (
           <p className={`vcd-archive-link ${VCD_PDF_HIDE_CLASS}`}>
             {canArchive ? (
               <button type="button" className="vcr-link" aria-expanded={archiveOpen} onClick={onToggleArchive}>
                 Архив и настройки
+              </button>
+            ) : null}
+            {canViewDynamics ? (
+              // «Не сотрудники» (ТЗ 25.12.2026): уроки вне итогов, только трое; сервер остальным их не отдаёт.
+              <button
+                type="button"
+                className="vcr-link"
+                aria-pressed={searchParams.get('reportNonStaff') === '1'}
+                onClick={() => {
+                  const next = new URLSearchParams(searchParams);
+                  if (next.get('reportNonStaff') === '1') next.delete('reportNonStaff');
+                  else {
+                    next.set('reportNonStaff', '1');
+                    next.delete('reportLesson');
+                    next.delete('reportTeacher');
+                  }
+                  setSearchParams(next);
+                  window.scrollTo?.({ top: 0, behavior: 'smooth' });
+                }}
+              >
+                Не сотрудники
               </button>
             ) : null}
             {sectionAccessRole ? (

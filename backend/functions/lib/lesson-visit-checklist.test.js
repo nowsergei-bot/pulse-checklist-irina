@@ -1082,6 +1082,59 @@ test('lesson report rows are not teacher cards', () => {
   const src = require('fs').readFileSync(require('path').join(__dirname, 'visit-checklist-cloud-snapshot.js'), 'utf8');
   assert.equal((src.match(/NOT LIKE 'lesson-report:%'/g) || []).length, 2);
 });
+test('уроки не сотрудников (25.12): ответы с пометкой только троим; группе аналитики, ключу API, директорской ссылке и разделу кафедр не отдаются', async () => {
+  const checklistLib = require('./lesson-visit-checklist');
+  const projects = require('../lesson-visit-projects');
+  const real = checklistLib.isNonStaffGeneral;
+  // Справочник с хешем условного практиканта; в seed настоящие хеши, имён в репозитории нет.
+  const dir = { departments: [], teachers: [], nonStaff: [{ key: checklistLib.teacherAliasKey('Практикант Условный Тестович') }] };
+  assert.equal(real({ teacher_name: 'практикант  условный тестович' }, dir), true);
+  assert.equal(real({ teacher_id: 'teacher_a', teacher_name: 'Учитель А' }, dir), false);
+  checklistLib.isNonStaffGeneral = (g) => real(g, dir);
+  try {
+    const rows = [
+      { id: 1, answers_json: { general: { teacher_id: 'teacher_a', visit_date: '2026-12-02' }, answers: {} }, created_at: '2026-12-02T08:00:00Z' },
+      { id: 2, answers_json: { general: { teacher_name: 'Практикант Условный Тестович', visit_date: '2026-12-03', department_id: teacherA.departmentId }, answers: { q: 'x' } }, created_at: '2026-12-03T08:00:00Z' },
+    ];
+    const pool = {
+      async query(sql) {
+        const q = sql.replace(/\s+/g, ' ');
+        if (/SELECT id, user_id FROM lesson_visit_projects/.test(q)) return { rows: [{ id: 7, user_id: null }] };
+        if (/SELECT form_token FROM lesson_visit_projects/.test(q)) return { rows: [{ form_token: 'main' }] };
+        if (/FROM lesson_visit_projects/.test(q)) return { rows: [{ id: 7, title: 'Чек-лист', state_json: { draft: {} }, form_token: 'main', director_share_token: 'dir-token', updated_at: '2026-12-01' }] };
+        if (/FROM lesson_visit_responses/.test(q)) return { rows: structuredClone(rows) };
+        throw new Error(`unexpected query: ${q.slice(0, 80)}`);
+      },
+    };
+    const list = async (u, viaKey = false) => {
+      const r = await projects.handleListLessonVisitResponses(pool, u, viaKey, u, 7);
+      assert.equal(r.statusCode, 200);
+      return JSON.parse(r.body).responses;
+    };
+    for (const key of ['kostyukovich', 'khoroshilov', 'novozhilov']) {
+      const got = await list(person(key));
+      assert.deepEqual(got.map((r) => [r.id, r.non_staff === true]), [[1, false], [2, true]], key);
+    }
+    for (const u of [person('maisuradze'), deputy]) {
+      assert.deepEqual((await list(u)).map((r) => r.id), [1], u.email);
+    }
+    assert.deepEqual((await list(null, true)).map((r) => r.id), [1], 'ключ API');
+    const pub = await projects.handleGetPublicLessonVisitDirector(pool, 'dir-token');
+    assert.deepEqual(JSON.parse(pub.body).responses.map((r) => r.id), [1], 'директорская ссылка');
+    // Раздел «Отчёты по урокам кафедры» и Excel кафедры: урока нет даже у троих.
+    await withWorld({}, async (w) => {
+      w.responses.push({ id: 31, answers_json: { general: { teacher_name: 'Практикант Условный Тестович', visit_date: '2026-12-02', class_name: '7А', subject: 'Предмет', visitor_name: 'Н', visit_format: 'очно', department_id: teacherA.departmentId }, answers: {} }, created_at: '2026-12-02T12:00:00Z' });
+      for (const actor of [leaderA, person('khoroshilov')]) {
+        const sec = await delivery.readLessonReportsSection(w.pool, actor, false, deps());
+        assert.ok(!sec.responses.some((r) => r.id === 31));
+      }
+      const dept = await delivery.readLessonReportsSection(w.pool, person('kostyukovich'), false, deps(), { department: teacherA.departmentId });
+      assert.ok(!dept.responses.some((r) => r.id === 31));
+    });
+  } finally {
+    checklistLib.isNonStaffGeneral = real;
+  }
+});
 }
 
 test('dashboard filter accepts any available maximum from 1 to 100', () => {

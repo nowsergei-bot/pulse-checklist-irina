@@ -74,6 +74,9 @@ import {
   UNIT_NOT_DEFINED,
   ATTENTION_GROUP_NAMES,
   unmatchedTeacherVisits,
+  nonStaffPeople,
+  nonStaffSheetRows,
+  nonStaffScoreText,
   effectiveLevelIndex,
   visitLessonLevelIndex,
   lessonAttention,
@@ -2237,6 +2240,7 @@ export default function VisitChecklistReportDashboard({
   };
   const openView = (id: string) =>
     update({
+      reportNonStaff: null,
       reportView: id,
       reportTeacher: null,
       reportLesson: null,
@@ -2279,9 +2283,13 @@ export default function VisitChecklistReportDashboard({
     period === "all" || fromDynamics
       ? scoped
       : scoped.filter((v) => v.date >= from && v.date <= to);
-  const selectedLesson = report.visits.find((v) => String(v.id) === lessonId);
+  // «Не сотрудники» (ТЗ 25.12.2026): только трое из списка «Динамики»; сервер остальным такие уроки не отдаёт.
+  const nonStaffOpen = canViewDynamics && params.get("reportNonStaff") === "1";
+  const selectedLesson =
+    report.visits.find((v) => String(v.id) === lessonId) ||
+    (canViewDynamics ? report.nonStaff.find((v) => String(v.id) === lessonId) : undefined);
   const rows = selectedLesson
-    ? scoped.filter(
+    ? (selectedLesson.nonStaff ? report.nonStaff : scoped).filter(
         (v) =>
           (v.pairKey && v.pairKey === selectedLesson.pairKey) ||
           v.id === selectedLesson.id ||
@@ -3540,6 +3548,8 @@ export default function VisitChecklistReportDashboard({
           );
         }
       }
+      // Только для троих: уроки не сотрудников, с баллами по пунктам и выводами (ТЗ 25.12.2026).
+      if (canViewDynamics) sheet("Не сотрудники", nonStaffSheetRows(report.nonStaff));
       // Только для троих (как «Динамика»): уроки, где учитель не нашёлся в справочнике (Ира, 21.12.2026).
       if (canViewDynamics)
         sheet(
@@ -3670,6 +3680,49 @@ export default function VisitChecklistReportDashboard({
       Скачать Excel · все строки
     </button>
   );
+  if (nonStaffOpen && !detail) {
+    const people = nonStaffPeople(report.nonStaff);
+    return (
+      <div className="vcr-dashboard">
+        <header className="vcr-header">
+          <div className="vcr-header__title">
+            <h2>Не сотрудники</h2>
+          </div>
+          <div className="vcr-header__actions">
+            {excelButton}
+            <button type="button" className="vcr-action" onClick={() => update({ reportNonStaff: null })}>
+              ← К аналитике
+            </button>
+          </div>
+        </header>
+        {exportError && <p role="alert">{exportError}</p>}
+        <p className="vcr-chart-legend">
+          Уроки практикантов и стажёров. Они не входят в «Сводку», «Результаты учителей», «Динамику», группы
+          поддержки и Excel кафедр. Список видят трое.
+        </p>
+        {people.length === 0 ? (
+          <p className="vcr-empty">Уроков не сотрудников нет.</p>
+        ) : (
+          people.map((p) => (
+            <section key={p.name} className="vcr-panel" aria-label={p.name}>
+              <h3>{p.name}</h3>
+              <Table headers={["Урок", "Наблюдатель", "Итог", "Уровень урока"]} fit>
+                {p.lessons.map((v) => (
+                  <tr key={v.id}>
+                    <td>{lessonLink(v)}</td>
+                    <td>{v.visitor}</td>
+                    <td>{nonStaffScoreText(v)}</td>
+                    <td>{LEVELS[visitLessonLevelIndex(v)] ?? ""}</td>
+                  </tr>
+                ))}
+              </Table>
+              {p.self > 0 && <p className="vcr-chart-legend">Самоанализов: {p.self}</p>}
+            </section>
+          ))
+        )}
+      </div>
+    );
+  }
   return (
     <div className="vcr-dashboard">
       <header className={`vcr-header${subScreen ? "" : " vcr-header--compact"}`}>
@@ -3708,7 +3761,8 @@ export default function VisitChecklistReportDashboard({
                 Сводка по педагогу · PDF
               </button>
             )}
-            {excelButton}
+            {/* Карточка урока не сотрудника: общая выгрузка положила бы его в «Уроки» и «Сверку»; лист есть в списке. */}
+            {!selectedLesson?.nonStaff && excelButton}
             <button
               type="button"
               className="vcr-action"

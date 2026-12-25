@@ -93,6 +93,8 @@ export interface LessonVisitResponseRow {
   /** История правок и исходная версия наблюдателя: сервер отдаёт только тому, кто может править. */
   edit_history?: LessonVisitResponseEditEntry[];
   original?: { answers: Record<string, string | string[]> };
+  /** Урок не сотрудника гимназии: сервер отдаёт такие ответы только троим, с этой пометкой (ТЗ 25.12.2026). */
+  non_staff?: boolean;
 }
 
 export type LessonVisitAnswerValue = string | string[];

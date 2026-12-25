@@ -194,17 +194,24 @@ async function listResponseRows(pool, projectId, limit = 5000, opts = {}) {
      LIMIT $2`,
     [projectId, limit],
   );
-  return r.rows.map((row) => {
+  // opts.nonStaff: 'exclude' убирает уроки не сотрудников, 'mark' оставляет с пометкой non_staff (только троим).
+  const out = [];
+  for (const row of r.rows) {
     const aj = row.answers_json && typeof row.answers_json === 'object' ? row.answers_json : {};
-    return {
+    const rawGeneral = aj.general && typeof aj.general === 'object' ? aj.general : {};
+    const nonStaff = opts.nonStaff ? require('./lib/lesson-visit-checklist').isNonStaffGeneral(rawGeneral) : false;
+    if (nonStaff && opts.nonStaff !== 'mark') continue;
+    out.push({
       id: row.id,
       created_at: row.created_at instanceof Date ? row.created_at.toISOString() : String(row.created_at),
       general: applyTeacherAliases(aj.general && typeof aj.general === 'object' ? aj.general : {}),
       answers: aj.answers && typeof aj.answers === 'object' ? aj.answers : {},
       // Пометка «изменено»; история и исходная версия только тому, кто может править.
       ...responseEditLib.responseEditView(aj, opts.withHistory === true),
-    };
-  });
+      ...(nonStaff ? { non_staff: true } : {}),
+    });
+  }
+  return out;
 }
 
 /** Может ли этот запрос править отправленные чек-листы (ключ API не может). */
@@ -924,7 +931,12 @@ async function handleListLessonVisitResponses(pool, user, viaAdminKey, sessionUs
     }
 
     const canEdit = canEditResponsesFor(user, viaAdminKey, sessionUser);
-    const rows = await listResponseRows(pool, pid, 5000, { withHistory: canEdit });
+    // Уроки не сотрудников (ТЗ 25.12.2026): только троим из списка «Динамики», с пометкой; остальным не отдаются.
+    const nonStaffViewer = canViewVisitDynamics(visitChecklistAnalyticsActor(user, sessionUser), viaAdminKey);
+    const rows = await listResponseRows(pool, pid, 5000, {
+      withHistory: canEdit,
+      nonStaff: nonStaffViewer ? 'mark' : 'exclude',
+    });
     return json(200, { responses: rows, can_edit_responses: canEdit });
   } catch (err) {
     const mapped = schemaErrorResponse(err);
@@ -942,7 +954,7 @@ async function handleGetPublicLessonVisitDirector(pool, tokenRaw) {
     }
     // Список новых учителей нужен только внутренней аналитике, по публичной ссылке его не отдаём.
     const { newTeacherIds: _hidden, ...draft } = normalizeDraft(row);
-    const responses = await listResponseRows(pool, row.id);
+    const responses = await listResponseRows(pool, row.id, 5000, { nonStaff: 'exclude' });
     return json(200, {
       project: { id: row.id, title: draft.title, updated_at: row.updated_at },
       draft,

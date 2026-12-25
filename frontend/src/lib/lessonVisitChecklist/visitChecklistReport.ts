@@ -597,6 +597,8 @@ export type ReportVisit = {
   teacherWritten?: string;
   /** Учитель найден в справочнике (действующие или выбывшие). */
   inDirectory?: boolean;
+  /** Урок не сотрудника: в итоги не входит, виден троим в «Не сотрудники». */
+  nonStaff?: boolean;
   /** Чек-лист исправлен после отправки: дата и время последней правки (ISO). */
   editedAt?: string;
   /** Только у урока из lessonObservations: чек-листы наблюдателей этого урока. */
@@ -731,6 +733,7 @@ export function buildLessonReport(
       teacher,
       teacherKey,
       teacherWritten,
+      ...(row.non_staff === true ? { nonStaff: true } : {}),
       inDirectory: Boolean(
         teacherRow || recordsByPerson.has(teacherKey),
       ),
@@ -777,9 +780,11 @@ export function buildLessonReport(
   // Не сотрудники гимназии (практиканты, стажёры; решение руководства 21.12.2026): их уроки не входят
   // ни в одни итоги. Список хранится в справочнике (directory.nonStaff, хеши написаний ФИО).
   const nonStaff = new Set((directory.nonStaff || []).map((n) => n.key));
+  // Сервер помечает такие ответы (non_staff) и отдаёт их только троим; хеши справочника на случай старого сервера.
   const isNonStaff = (v: ReportVisit) =>
-    nonStaff.size > 0 &&
-    [v.teacher, v.teacherWritten || ""].some((name) => nonStaff.has(teacherAliasKey(name)));
+    v.nonStaff === true ||
+    (nonStaff.size > 0 &&
+      [v.teacher, v.teacherWritten || ""].some((name) => nonStaff.has(teacherAliasKey(name))));
   const year = visits.filter(
     (v) => v.date >= REPORT_START && v.date <= week.today && !isNonStaff(v),
   );
@@ -799,6 +804,10 @@ export function buildLessonReport(
     weekly: year.filter((v) => v.date >= week.start && v.date <= week.end),
     teachers: [...roster.values()],
     undated: visits.filter((v) => !/^\d{4}-\d{2}-\d{2}$/.test(v.date)).length,
+    /** Уроки не сотрудников: только для ссылки «Не сотрудники» и листа Excel, ни в какие итоги не входят. */
+    nonStaff: visits
+      .filter((v) => isNonStaff(v))
+      .map((v) => ({ ...v, nonStaff: true })),
   };
 }
 /** Ambiguous repeats are never silently paired to an arbitrary lesson. */

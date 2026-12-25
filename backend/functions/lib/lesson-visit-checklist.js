@@ -100,6 +100,22 @@ function teacherAliasKey(raw) {
 }
 
 /**
+ * Урок не сотрудника гимназии (практикант, стажёр; решение руководства 21.12.2026): ФИО учителя
+ * в любом из полей совпадает с хешем из directory.nonStaff. Такие уроки видят только трое
+ * из списка «Динамики» (ТЗ Иры 25.12.2026), в итоги они не входят.
+ */
+function isNonStaffGeneral(general, directory) {
+  const dir = directory && typeof directory === 'object' ? directory : loadSeedDirectory();
+  const keys = new Set((Array.isArray(dir.nonStaff) ? dir.nonStaff : []).map((n) => n && n.key).filter(Boolean));
+  if (!keys.size) return false;
+  const g = general && typeof general === 'object' ? general : {};
+  return ['teacher_name', 'teacher', 'teacher_id'].some((field) => {
+    const key = teacherAliasKey(g[field]);
+    return Boolean(key) && keys.has(key);
+  });
+}
+
+/**
  * Старые ответы после чистки справочника.
  * Код убранного учителя (retiredTeachers) заменяется его ФИО: так старые ответы хранили имя
  * в teacher_id, и все экраны это понимают. Прежнее написание ФИО (teacherAliases)
@@ -980,6 +996,7 @@ module.exports = {
   VISIT_CHECKLIST_FORM_VERSION,
   loadSeedDirectory,
   applyTeacherAliases,
+  isNonStaffGeneral,
   teacherAliasKey,
   resolvePublicLessonVisitDirectory,
   buildTeacherUnitMap,

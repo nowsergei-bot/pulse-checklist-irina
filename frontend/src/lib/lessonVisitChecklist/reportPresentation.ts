@@ -3395,3 +3395,81 @@ export function unmatchedTeacherVisits(visits: ReportVisit[]): ReportVisit[] {
     .filter((v) => !v.self && v.inDirectory === false)
     .sort((a, b) => a.date.localeCompare(b.date) || (a.teacherWritten || a.teacher).localeCompare(b.teacherWritten || b.teacher, "ru"));
 }
+
+/**
+ * «Не сотрудники» (ТЗ 25.12.2026): люди, как записаны в чек-листе, и их уроки по дате.
+ * Урок открывается обычной карточкой урока; в итоги эти уроки не входят.
+ */
+export function nonStaffPeople(visits: ReportVisit[]): { name: string; lessons: ReportVisit[]; self: number }[] {
+  const people = new Map<string, { name: string; rows: ReportVisit[] }>();
+  for (const v of visits) {
+    const name = v.teacherWritten || v.teacher;
+    const key = reportPersonKey(name) || name;
+    if (!people.has(key)) people.set(key, { name, rows: [] });
+    people.get(key)!.rows.push(v);
+  }
+  return [...people.values()]
+    .map((p) => ({
+      name: p.name,
+      lessons: lessonObservations(p.rows).sort((a, b) => a.date.localeCompare(b.date)),
+      self: p.rows.filter((v) => v.self).length,
+    }))
+    .sort((a, b) => a.name.localeCompare(b.name, "ru"));
+}
+
+/** Лист «Не сотрудники» выгрузки «все строки»: каждый чек-лист с баллами по пунктам и выводами, как в карточке урока. */
+export function nonStaffSheetRows(visits: ReportVisit[]): Record<string, unknown>[] {
+  // «Уровень урока» как в отчёте по уроку (visitLessonLevelIndex): одинаковый у всех чек-листов одного урока.
+  const lessonLevel = new Map<number, number>();
+  for (const lesson of lessonObservations(visits))
+    for (const o of lesson.observations || [lesson]) lessonLevel.set(o.id, visitLessonLevelIndex(lesson));
+  const codes = [...new Set(visits.flatMap((v) => v.score.items.map((i) => i.code)))].sort((a, b) =>
+    a.localeCompare(b, "ru", { numeric: true }),
+  );
+  return [...visits]
+    .sort((a, b) => a.date.localeCompare(b.date) || a.id - b.id)
+    .map((v) => ({
+      ID: v.id,
+      "Как записан учитель": v.teacherWritten || v.teacher,
+      Дата: v.date,
+      Предмет: v.subject,
+      Класс: v.className,
+      // Самоанализы не сотрудников идут отдельными строками; оценки наблюдателя и уровня урока у них нет.
+      Самоанализ: v.self ? "да" : "нет",
+      Наблюдатель: v.self ? "" : v.visitor,
+      Формат: v.self ? "" : v.online ? "Онлайн" : "Очно",
+      // Как в списке: при неполном чек-листе баллы по оценённым пунктам из их максимума.
+      Итог: v.score.total ?? v.score.subtotal,
+      Максимум: v.score.total != null ? v.score.max : answeredMaximum(v),
+      Доля: scorePercent(v) ?? preliminaryPercent(v),
+      Статус: v.score.total == null ? "Предварительно" : "Полный",
+      "Уровень по баллам": LEVELS[levelIndex(scorePercent(v) ?? preliminaryPercent(v))] ?? "",
+      "Оценка наблюдателя": v.self ? "" : LEVELS[observerRatingIndex(v.rating)] ?? "",
+      "Уровень с учётом ограничителя": LEVELS[effectiveLevelIndex(v)] ?? "",
+      // Как на листе «Выводы»: пункты, ограничившие уровень (11.1 баллов не имеет).
+      "Сработавшие пункты": levelLimitCodes(v).join(", "),
+      "Уровень урока": v.self ? "" : LEVELS[lessonLevel.get(v.id) ?? -1] ?? "",
+      ...Object.fromEntries(
+        codes.map((code) => {
+          const item = v.score.items.find((i) => i.code === code);
+          return [code, item ? (item.na ? "н/п" : item.value ?? "") : ""];
+        }),
+      ),
+      "Общие выводы": v.feedback,
+      "Что я возьму с собой": v.practice === v.feedback ? "" : v.practice,
+    }));
+}
+
+/** Максимум по оценённым пунктам неполного чек-листа (как «Итог» карточки урока). */
+function answeredMaximum(visit: ReportVisit): number {
+  return visit.score.items.filter((i) => i.value != null && !i.na).reduce((n, i) => n + i.max, 0);
+}
+
+/** «Итог» в списке «Не сотрудники», как в карточке урока: «65 из 75 · предварительно» при неполном чек-листе. */
+export function nonStaffScoreText(lesson: ReportVisit): string {
+  const full = lesson.score.total != null;
+  const value = lesson.score.total ?? lesson.score.subtotal;
+  const maximum = full ? lesson.score.max : answeredMaximum(lesson);
+  if (!full && !maximum) return "итог не сформирован";
+  return `${displayScore(value, maximum)} из ${maximum}${full ? "" : " · предварительно"}`;
+}

@@ -644,7 +644,8 @@ async function readLessonReportsSection(pool, actor, viaAdminKey, deps, opts = {
   const lessonReportsAllowDepartment = (a, id) => allowDepartment(a, id) && (!only || String(id) === only);
   const draft = deps.normalizeDraft(project);
   const directory = draft.directory;
-  const rows = await deps.listResponseRows(pool, project.id);
+  // Уроки не сотрудников в разделы кафедр не входят (ТЗ 25.12.2026).
+  const rows = await deps.listResponseRows(pool, project.id, 5000, { nonStaff: 'exclude' });
   // Для Excel кафедры учитель, переведённый на эту кафедру, идёт со всеми уроками (как в «Сводке» аналитики).
   const currentDepartment = new Map((directory.teachers || []).map((t) => [String(t.id), String(t.departmentId || '')]));
   const responses = rows.filter((r) => {
