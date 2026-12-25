@@ -2650,3 +2650,30 @@ test("не сотрудники 25.12: урок есть только в спи�
   assert.deepEqual([self["Самоанализ"], self["Оценка наблюдателя"], self["Уровень урока"], self["Общие выводы"] !== undefined], ["да", "", "", true]);
   assert.ok("1.1" in sheet[0] && "Общие выводы" in sheet[0]);
 });
+
+import { pairedSelf as pairedSelf25, selfMatchReport as selfMatchReport25, withSelfAnalysisLinks as withLinks25 } from "./visitChecklistReport.ts";
+
+test("не сотрудники 25.12: самоанализ практиканта привязан к его уроку, в итоги не попадает", () => {
+  const rows: LessonVisitResponseRow[] = [
+    ...rows21.filter((r) => r.id !== 8),
+    { ...visit21(51, "", "2026-12-15", "Наблюдатель Один Тестович", { teacher_name: "Практикант Условный Тестович", department_id: "d" }), non_staff: true },
+    { ...visit21(52, "", "2026-12-15", "Наблюдатель Два Тестович", { teacher_name: "Практикант Условный Тестович", department_id: "d" }, { "12.1": "средний" }), non_staff: true },
+    { ...visit21(54, "", "2026-12-15", "Практикант Условный Тестович", { teacher_name: "Практикант Условный Тестович", department_id: "d", visit_format: "Самоанализ" }), non_staff: true },
+    // Самоанализ без пары: другой класс.
+    { ...visit21(55, "", "2026-12-18", "Практикант Условный Тестович", { teacher_name: "Практикант Условный Тестович", department_id: "d", visit_format: "Самоанализ", class_name: "5В" }), non_staff: true },
+  ];
+  const base = buildLessonReport(rows, formAll, dir21, at12);
+  const report = withLinks25(base, []);
+  const lesson = report.nonStaff.find((v) => v.id === 51)!;
+  // Карточка урока: тот же список, что и у урока; самоанализ 54 найден.
+  assert.equal(pairedSelf25(lesson, report.nonStaff)?.id, 54);
+  assert.equal(pairedSelf25(lesson, report.visits), undefined);
+  // Самоанализ без пары не теряется: он в сопоставлении не сотрудников без урока.
+  assert.ok(selfMatchReport25(report.nonStaff).some((m) => m.self.id === 55 && !m.lesson));
+  // Сохранённая связь работает внутри списка не сотрудников и не переносится в итоги.
+  const linked = withLinks25(base, [{ self_response_id: 55, lesson_response_id: 51, method: "manual", confirmed_at: "2026-12-20T10:00:00Z", confirmed_by_label: "Т" } as never]);
+  assert.equal(linked.nonStaff.find((v) => v.id === 55)!.linkedLessonId, 51);
+  // Итоги не сдвинулись.
+  assert.deepEqual(report.visits.map((v) => v.id), base.visits.map((v) => v.id));
+  assert.ok(!report.visits.some((v) => [51, 52, 54, 55].includes(v.id)));
+});

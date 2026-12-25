@@ -1036,30 +1036,35 @@ export function withSelfAnalysisLinks(
   report: ReturnType<typeof buildLessonReport>,
   links: SavedSelfLink[],
 ) {
-  const visits = report.visits.map((v) => {
-    const link = links.find((l) => l.self_response_id === v.id);
-    const target =
-      link &&
-      report.visits.find(
-        (t) =>
-          t.id === link.lesson_response_id &&
-          !t.self &&
-          t.teacherKey === v.teacherKey,
-      );
-    return v.self && target
-      ? {
-          ...v,
-          linkedLessonId: target.id,
-          linkMethod: link!.method,
-          linkConfirmedAt: link!.confirmed_at,
-          linkConfirmedBy: link!.confirmed_by_label,
-        }
-      : v;
-  });
+  // Связь ищется в том же списке: самоанализ сотрудника среди уроков сотрудников, не сотрудника среди уроков
+  // не сотрудников (ТЗ 25.12.2026); в итоги уроки не сотрудников по-прежнему не входят.
+  const linkIn = (list: ReportVisit[]) =>
+    list.map((v) => {
+      const link = links.find((l) => l.self_response_id === v.id);
+      const target =
+        link &&
+        list.find(
+          (t) =>
+            t.id === link.lesson_response_id &&
+            !t.self &&
+            t.teacherKey === v.teacherKey,
+        );
+      return v.self && target
+        ? {
+            ...v,
+            linkedLessonId: target.id,
+            linkMethod: link!.method,
+            linkConfirmedAt: link!.confirmed_at,
+            linkConfirmedBy: link!.confirmed_by_label,
+          }
+        : v;
+    });
+  const visits = linkIn(report.visits);
   const byId = new Map(visits.map((v) => [v.id, v]));
   return {
     ...report,
     visits,
+    nonStaff: linkIn(report.nonStaff),
     weekly: report.weekly.map((v) => byId.get(v.id)!),
     teachers: report.teachers.map((t) => ({
       ...t,

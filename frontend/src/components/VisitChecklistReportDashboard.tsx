@@ -2386,6 +2386,8 @@ export default function VisitChecklistReportDashboard({
   const topList = sortTeachers(veryHigh, sortTop, metricsOf, isNewTeacher);
   const allLessonsForLinks = lessonObservations(report.visits);
   const selfMatches = selfMatchReport(report.visits);
+  // Самоанализы не сотрудников сопоставляются только с их же уроками (видят трое; в итоги не входят).
+  const nonStaffSelfMatches = selfMatchReport(report.nonStaff);
   const unlinked = selfMatches
     .filter((m) => rows.some((v) => v.id === m.self.id) && !m.lesson)
     .sort((a, b) => a.self.date.localeCompare(b.self.date));
@@ -2695,8 +2697,8 @@ export default function VisitChecklistReportDashboard({
       ]}
     >
       {visits.map((v) => {
-        const self = pairedSelf(v, report.visits);
-        const candidates = selfMatches.some(
+        const self = pairedSelf(v, v.nonStaff ? report.nonStaff : report.visits);
+        const candidates = (v.nonStaff ? nonStaffSelfMatches : selfMatches).some(
           (m) => !m.lesson && m.candidates.some((c) => c.id === v.id),
         );
         return (
